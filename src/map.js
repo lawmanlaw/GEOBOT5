@@ -5,6 +5,15 @@ setWorkerUrl(new URL(workerUrl, location.href).href);
 
 const OFM = 'https://tiles.openfreemap.org/styles/';
 export const STYLES = { night: { l: 'Night', u: OFM + 'fiord', t: 'night' }, day: { l: 'Day', u: OFM + 'liberty', t: 'day' }, plain: { l: 'Plain', u: OFM + 'positron', t: 'day' } };
+// The Night base is recoloured so streets sit back and incidents stand out.
+const NIGHT = [
+  ['background', { 'background-color': '#14273a' }], ['water', { 'fill-color': '#0b1926' }], ['waterway', { 'line-color': '#1d4260' }],
+  ['landuse_residential', { 'fill-color': '#1b3247', 'fill-opacity': .75 }], ['landcover_wood', { 'fill-color': '#173a3c', 'fill-opacity': .5 }], ['park', { 'fill-color': '#1a4140', 'fill-opacity': .6 }],
+  ['building', { 'fill-color': '#2b4a66', 'fill-opacity': .55 }], ['highway_path', { 'line-color': '#2f4d68' }], ['highway_minor', { 'line-color': '#34546f' }],
+  ['highway_major_casing', { 'line-color': '#1b3247' }], ['highway_major_inner', { 'line-color': '#4d7596' }], ['highway_motorway_casing', { 'line-color': '#1b3247' }], ['highway_motorway_inner', { 'line-color': '#6391b5' }],
+  ...['highway_name_other', 'place_other', 'place_suburb', 'place_village', 'place_town', 'place_city', 'place_city_large'].map(k => [k, { 'text-color': k === 'highway_name_other' ? '#a5bdd2' : '#d3e2ef', 'text-halo-color': '#14273a', 'text-halo-width': 1.4, 'text-opacity': 1 }, { 'text-transform': 'none', 'text-size': k === 'highway_name_other' ? 12 : k.startsWith('place_city') ? 17 : 13 }])
+];
+export const canDraw = () => { try { return !!document.createElement('canvas').getContext('webgl2'); } catch { return false; } };
 const COLOR = { red: '#ff4a3d', amber: '#ffa31f', violet: '#a282ff' };
 const colorOf = ['match', ['get', 'type'], ...Object.entries(TYPES).flatMap(([k, v]) => [k, COLOR[v.c]]), '#fff'];
 const wide = () => innerWidth >= 900;
@@ -28,8 +37,13 @@ export function createMap(el, { style, onPick, onHold }) {
     area: () => fc(area ? [{ type: 'Feature', geometry: { type: 'Polygon', coordinates: [circle(area, area.km * 1000)] }, properties: {} }] : []),
     acc: () => fc(me ? [{ type: 'Feature', geometry: { type: 'Polygon', coordinates: [circle(me, me.accuracy)] }, properties: {} }] : [])
   };
+  let current = style;
   function layers() {
     if (map.getSource('inc')) return;
+    if (current === 'night') for (const [id, paint, layout] of NIGHT) if (map.getLayer(id)) {
+      for (const k in paint) map.setPaintProperty(id, k, paint[k]);
+      for (const k in layout) map.setLayoutProperty(id, k, layout[k]);
+    }
     for (const k in data) map.addSource(k, { type: 'geojson', data: data[k]() });
     map.addLayer({ id: 'area-fill', type: 'fill', source: 'area', paint: { 'fill-color': '#5fb4f0', 'fill-opacity': .13 } });
     map.addLayer({ id: 'area-line', type: 'line', source: 'area', paint: { 'line-color': '#5fb4f0', 'line-width': 2.5 } });
@@ -40,7 +54,7 @@ export function createMap(el, { style, onPick, onHold }) {
   }
   const put = k => ready && map.getSource(k)?.setData(data[k]());
   map.on('style.load', layers);
-  map.on('error', e => { if (!map.isStyleLoaded() && !ready && !fell) { fell = true; map.setStyle(fallback); } });
+  map.on('error', e => { if (canDraw() && !map.isStyleLoaded() && !ready && !fell) { fell = true; map.setStyle(fallback); } });
 
   const at = p => map.queryRenderedFeatures([[p.x - 16, p.y - 16], [p.x + 16, p.y + 16]], { layers: ['dot'] })
     .map(f => ({ f, d: map.project(f.geometry.coordinates).dist(p) })).sort((a, b) => a.d - b.d)[0]?.f;
@@ -66,7 +80,7 @@ export function createMap(el, { style, onPick, onHold }) {
       if (!v) { meMark?.remove(); meMark = null; return; }
       if (!meMark) meMark = new Marker({ element: node('me' + (sos ? ' sos' : ''), '<i></i><b></b>'), anchor: 'center' }).setLngLat([v.lng, v.lat]).addTo(map); else meMark.setLngLat([v.lng, v.lat]);
     },
-    setStyle(k) { ready = false; fell = false; map.setStyle(STYLES[k].u, { diff: false }); },
+    setStyle(k) { current = k; ready = false; fell = false; map.setStyle(STYLES[k].u, { diff: false }); },
     // Reads the coordinate under the aim marker itself, so the pin cannot land beside it.
     aim() { const a = document.getElementById('aim').getBoundingClientRect(), b = map.getContainer().getBoundingClientRect(); const p = map.unproject([a.left - b.left, a.top - b.top]); return { lat: p.lat, lng: p.lng }; },
     aimAt(p, zoom) { const a = document.getElementById('aim')?.getBoundingClientRect(); if (!a) return; map.easeTo({ center: [p.lng, p.lat], zoom, padding: { left: 0, right: 0, top: 0, bottom: 0 }, offset: [a.left - innerWidth / 2, a.top - innerHeight / 2], duration: 800 }); }

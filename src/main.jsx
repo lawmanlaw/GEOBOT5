@@ -1,7 +1,7 @@
 import { render } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api } from './api.js';
-import { createMap, STYLES } from './map.js';
+import { createMap, canDraw, STYLES } from './map.js';
 import { PLACES, TYPES, SERVICES, DAY, store, metres, far, ago, examples } from './data.js';
 import { Icon, Slider, Panel, Btn } from './ui.jsx';
 import { Feed, Trends, Notices, Detail, ReportForm, Thusa, SignIn, You, MapStyle, Area, Support, Plans, Admin } from './panels.jsx';
@@ -95,6 +95,7 @@ function App() {
   const title = view.v === 'i' ? TYPES[all.find(x => x.id === view.id)?.type]?.l || 'Report' : view.v === 'support' && store.get('quiet') ? 'Notes' : V?.[0];
   return <>
     <div id="map" ref={box} role="application" aria-label="Map of reported incidents" />
+    {!canDraw() && <p id="nomap">This browser cannot draw the map. Turn on hardware acceleration, or open GeoBots in an up to date Chrome or Safari. The feed and Thusa! still work.</p>}
     {placing && <div id="aim" />}
     <form id="search" class="glass" role="search" onSubmit={search}><Icon n="logo" cls="logo" /><input ref={qRef} type="search" enterkeyhint="search" aria-label="Search a place in Botswana" placeholder="Search a place" value={q} onFocus={() => view.v !== 'search' && go('search')} onInput={e => { setQ(e.target.value); setFound(null); if (view.v !== 'search') go('search'); }} />
       <button type="button" class="round avatar press" aria-label="Your account" onClick={() => go('you')}>{user ? user.name[0].toUpperCase() : <Icon n="user" />}</button></form>
