@@ -3,7 +3,7 @@
 /* To use your own font: add it here and change --font. Nothing else names a typeface. */
 :root{
   --font:"Atkinson Hyperlegible Next Variable",system-ui,sans-serif;
-  --spring:linear(0,.009,.035 2.1%,.141,.281 6.7%,.723 12.9%,.938 16.7%,1.017,1.077,1.121,1.149 24.3%,1.159,1.163,1.161,1.154 29.9%,1.129 32.8%,1.051 39.6%,1.017 43.1%,.991,.977 51%,.974 53.8%,.975 57.1%,.997 69.8%,1.003 76.9%,1.004 83.8%,1);
+  --spring:cubic-bezier(.32,1.16,.5,1);
   --out:cubic-bezier(.22,1,.36,1);
   --red:#ff6257; --amber:#ffb545; --violet:#b9a0ff; --green:#5be0a5;
   --edge:12px; --navh:60px;
@@ -12,7 +12,8 @@
   --glass:rgb(17 35 53/.62);--lift:rgb(255 255 255/.15);--fill:rgb(214 234 250/.09);--hi:rgb(255 255 255/.28);--lo:rgb(255 255 255/.06);--drop:rgb(2 10 18/.42)}
 [data-theme=day]{color-scheme:light;--bg:#dfe9f0;--ink:#0c2234;--soft:#47607a;--sky:#0f6cab;--on-sky:#fff;--red:#d42c20;--amber:#a86200;--violet:#6a46d6;--green:#0f7a4c;
   --glass:rgb(248 252 255/.7);--lift:rgb(255 255 255/.92);--fill:rgb(12 52 84/.08);--hi:#fff;--lo:rgb(255 255 255/.5);--drop:rgb(18 48 74/.22)}
-*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+*,*::before,*::after{box-sizing:border-box}
+*{-webkit-tap-highlight-color:transparent}
 html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none}
 body{font:400 16px/1.45 var(--font);color:var(--ink);background:var(--bg)}
 button,input,select,textarea{font:inherit;color:inherit}
@@ -27,7 +28,7 @@ a{color:inherit}
 /* The material: blur, a bright upper rim and a faint lower one, like the edge of a lens */
 .glass{background:var(--glass);-webkit-backdrop-filter:blur(20px) saturate(190%);backdrop-filter:blur(20px) saturate(190%);
   box-shadow:inset 1px 1px 1px -.5px var(--hi),inset -1px -1px 1px -.5px var(--lo),0 10px 34px var(--drop)}
-.press{transition:scale .5s var(--spring),background-color .2s,color .2s}.press:active{scale:.95;transition-duration:.08s}
+.press{transition:scale .3s var(--spring),background-color .2s,color .2s}.press:active{scale:.95;transition-duration:.08s}
 
 #map{position:fixed;inset:0;background:var(--bg)}
 .maplibregl-map{font:inherit}
@@ -69,7 +70,7 @@ a{color:inherit}
 .seg{position:relative;display:flex;padding:4px;touch-action:none;user-select:none;-webkit-user-select:none}
 .seg-i{position:relative;z-index:1;flex:1;font-weight:600;color:var(--soft);text-align:center;white-space:nowrap;transition:color .25s;border-radius:inherit}
 .seg-i[aria-current=true]{color:var(--ink)}
-.lens{position:absolute;left:0;top:4px;bottom:4px;border-radius:calc(var(--r,20px) - 4px);background:var(--lift);box-shadow:inset 1px 1px 1px -.5px var(--hi),0 3px 12px var(--drop);transition:transform .62s var(--spring),width .4s var(--out),scale .4s var(--spring);pointer-events:none}
+.lens{position:absolute;left:0;top:4px;bottom:4px;border-radius:calc(var(--r,20px) - 4px);background:var(--lift);box-shadow:inset 1px 1px 1px -.5px var(--hi),0 3px 12px var(--drop);transition:transform .42s var(--spring),width .3s var(--out),scale .4s var(--spring);pointer-events:none}
 .seg.held .lens{transition:scale .3s var(--out);scale:1.06 1.14}
 .tabs{--r:18px;border-radius:18px;background:var(--fill)}.tabs .seg-i{padding:9px 4px;font-size:15px}
 #bar{position:fixed;z-index:8;bottom:max(var(--edge),env(safe-area-inset-bottom));left:var(--edge);right:var(--edge);display:flex;gap:8px;max-width:460px;margin-inline:auto}
