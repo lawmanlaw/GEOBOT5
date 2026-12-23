@@ -135,7 +135,7 @@ function App() {
     : [{ k: 'map', l: 'Map', i: 'map' }, { k: 'feed', l: 'Feed', i: 'list' }, { k: 'thusa', l: 'Thusa!', i: 'siren', cls: 'sos' }, { k: 'you', l: 'You', i: 'user' }];
   return <>
     <div id="map" ref={box} role="application" aria-label="Map of reported incidents" />
-    {!canDraw() && <p id="nomap">This browser cannot draw the map. Turn on hardware acceleration, or open GeoBots in an up to date Chrome or Safari. Everything else still works.</p>}
+    {!canDraw() && <p id="nomap">This browser cannot draw the map. Turn on hardware acceleration, or open GeoBots in an up to date Chrome or Safari. You can still read the feed and use Thusa!</p>}
     {placing && <div id="aim" class={view.v === 'pin' ? 'homeaim' : ''} />}
     <form id="search" class="glass" role="search" onSubmit={search}><Icon n="logo" cls="logo" /><input ref={qRef} type="search" enterkeyhint="search" aria-label="Search a place in Botswana" placeholder="Search a place" value={q} onFocus={() => !placing && view.v !== 'search' && go('search')} onInput={e => { setQ(e.target.value); setFound(null); if (view.v !== 'search') go('search'); }} />
       <button type="button" class="round avatar press" aria-label="Your account" onClick={() => go('you')}>{user ? user.name[0].toUpperCase() : <Icon n="user" />}</button></form>
