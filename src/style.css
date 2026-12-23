@@ -37,7 +37,7 @@ a{color:inherit}
 [data-theme=night] .maplibregl-ctrl-attrib{background:rgb(14 28 43/.7)!important;color:var(--soft)}[data-theme=night] .maplibregl-ctrl-attrib a{color:var(--soft)!important}
 #nomap{position:fixed;left:24px;right:80px;top:150px;max-width:44ch;font-size:18px;font-weight:600}@media(min-width:900px){#nomap{left:448px;top:90px}}
 /* Google's logo and credits must stay visible, so they sit above the card on phones and beside it on wide screens */
-.gm-style div:has(>a[href*="google.com/maps"]>div>img),.gm-style div:has(>a[href*="google.com/maps"]>img),.gm-style div:has(>.gmnoprint>.gm-style-cc){bottom:calc(max(var(--edge),env(safe-area-inset-bottom)) + var(--navh) + 132px)!important}
+@media(max-width:899px){.gm-style div:has(>a[href*="google.com/maps"]>div>img),.gm-style div:has(>a[href*="google.com/maps"]>img),.gm-style div:has(>.gmnoprint>.gm-style-cc){bottom:calc(max(var(--edge),env(safe-area-inset-bottom)) + var(--navh) + 132px)!important}}
 @media(min-width:900px){.gm-style div:has(>a[href*="google.com/maps"]>div>img),.gm-style div:has(>a[href*="google.com/maps"]>img){bottom:0!important;left:784px!important}.gm-style div:has(>.gmnoprint>.gm-style-cc){bottom:0!important}}
 /* A zero-size anchor sits on the coordinate and every ring is centred on it */
 .pulse,.me{width:0;height:0;pointer-events:none}
