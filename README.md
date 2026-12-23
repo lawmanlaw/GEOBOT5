@@ -12,7 +12,7 @@ Community crime map for Gaborone, by Neoterra.
 
 ## How it fits together
 
-- `src/` is the web app (Preact, MapLibre, OpenStreetMap data from OpenFreeMap). Vercel builds and hosts it.
+- `src/` is the web app (Preact). The map is Google Maps when a key is set, otherwise OpenStreetMap. Vercel builds and hosts it.
 - `worker/index.js` is the API. It runs on Cloudflare Workers with a D1 database.
 - The app calls `/api/...` on its own address and Vercel passes that to the Worker, so the session cookie stays first party.
 
@@ -32,6 +32,15 @@ npm test         # API tests, needs the API running
 - API: `npx wrangler deploy`. To undo, `npx wrangler rollback`.
 - Database: `npx wrangler d1 execute geobots --remote --file worker/schema.sql`. D1 Time Travel can restore an earlier point.
 - Backup copy: `npx wrangler d1 export geobots --remote --output backup.sql`. Keep it somewhere private, not in this repo.
+
+## Switch on Google Maps
+
+1. In Google Cloud, use a project with billing, enable **Maps JavaScript API** and create an API key.
+2. Restrict the key. Websites: `https://geobot5.vercel.app/*` and `https://geobot5-git-rebuild-lawrencejane520-1730s-projects.vercel.app/*`. APIs: Maps JavaScript API only. The key is visible in the page by design, so these limits are what protect it.
+3. Set a daily quota on map loads, so a busy day cannot become a surprise bill.
+4. In Vercel, add `VITE_GOOGLE_MAPS_KEY` to the project and redeploy.
+
+If the key is missing, wrong or blocked, the app falls back to OpenStreetMap by itself. Before there is a key, add `?map=google` to a preview link to see Google's watermarked test map.
 
 ## Switch on email codes
 

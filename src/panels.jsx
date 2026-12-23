@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, createPasskey, usePasskey, passkeysWork } from './api.js';
 import { openVault, addRecord } from './vault.js';
 import { TYPES, SERVICES, REASONS, HELP, PLANS, HOUR, DAY, ago, far, store, nameOf, nearest, trend, download } from './data.js';
-import { STYLES } from './map.js';
 import { Icon, Slider, Btn, Row, Skeleton, Err, Slide, useJob } from './ui.jsx';
 
 const FEEDS = [{ k: 'feed', l: 'Latest' }, { k: 'trends', l: 'Trends' }, { k: 'export', l: 'Download' }];
@@ -92,19 +91,21 @@ export function You({ g }) {
   const u = g.user, job = useJob(), [n, setN] = useState(''), [p, setP] = useState(''), [sure, setSure] = useState(false), mine = g.all.filter(i => i.mine), quiet = store.get('quiet');
   const common = <><Row i={quiet ? 'list' : 'heart'} title={quiet ? 'Notes' : 'GBV support'} sub={quiet ? null : 'Helplines and private records'} onClick={() => g.go('support')} /><Row i="shield" title="My area" sub={g.area ? g.area.km + ' km around your spot' : 'Only show what is close to you'} onClick={() => g.go('area')} /><Row i="lock" title="Privacy" sub="What we keep, and what we do not" onClick={() => g.go('privacy')} />{g.canInstall && <Row i="save" title="Add to your home screen" sub="Opens full screen, like any app" onClick={g.install} />}</>;
   const own = mine.length > 0 && <><h3>My reports</h3><div class="rows">{mine.slice(0, 20).map(i => <Report1 key={i.id} g={g} i={i} />)}</div></>;
-  if (!u) return <><p class="big">You can use the whole map without an account.</p><p>Join to confirm what neighbours saw, keep trusted contacts, or add a home alarm.</p><Btn cls="main" i="finger" onClick={() => g.needSignIn('')}>Sign in or join</Btn><div class="rows">{common}</div>{own}</>;
+  if (!u) return <><p class="big">You can use the whole map without an account.</p><p>Join to confirm what neighbours saw, keep trusted contacts, or add a home alarm.</p><Btn cls="main" i="finger" onClick={() => g.needSignIn('')}>Sign in or join</Btn><Appearance g={g} /><div class="rows">{common}</div>{own}</>;
   return <><p class="big">{u.name}{u.firm && ', ' + u.firm.name}</p>
     <div class="rows">{!u.firm && <Row i="home" title="My alarm" sub={u.plan === 'motse' ? 'Get private security to your gate' : PLANS[u.plan].l + ' is active'} onClick={() => g.go(u.home || u.plan !== 'motse' ? 'setup' : 'plans')} />}{u.admin && <Row i="building" title="Review desk" sub="Firms, plan requests and flagged reports" onClick={() => g.go('admin')} />}{common}</div>
     {!u.firm && <><h3>Trusted contacts</h3><p class="soft">People you can send your live location to, free.</p>
     <div class="rows">{u.contacts.map(c => <div class="row"><span class="kind"><Icon n="user" /></span><span class="grow"><b>{c.name}</b><small>{c.phone}</small></span><button class="round press" aria-label={'Remove ' + c.name} onClick={() => job.run(async () => { await api('DELETE', '/contacts/' + c.id); g.setUser({ ...u, contacts: u.contacts.filter(x => x.id !== c.id) }); })}><Icon n="trash" /></button></div>)}</div>
     {u.contacts.length < 5 && <form class="pair" onSubmit={e => { e.preventDefault(); job.run(async () => { const r = await api('POST', '/contacts', { name: n, phone: p }); g.setUser({ ...u, contacts: [...u.contacts, r.contact] }); setN(''); setP(''); }); }}><label class="f1">Name<input value={n} maxlength="40" onInput={e => setN(e.target.value)} /></label><label class="f1">Phone<input type="tel" value={p} maxlength="20" onInput={e => setP(e.target.value)} /></label><Btn type="submit" busy={job.busy} cls="full">Add contact</Btn></form>}</>}
     <Err>{job.err}</Err>{own}
+    <h3>Appearance</h3><Appearance g={g} />
     <h3>Account</h3><Btn i="out" onClick={() => job.run(async () => { await api('POST', '/auth/out', {}); g.setUser(null); g.reload(); g.go('map'); g.toast('Signed out'); })}>Sign out</Btn>
     {sure ? <><p>This deletes your account, reports, contacts, alarm details and photos for good.</p><div class="pair"><Btn cls="danger" busy={job.busy} onClick={() => job.run(async () => { await api('DELETE', '/me'); g.setUser(null); g.reload(); g.go('map'); g.toast('Account deleted'); })}>Delete my account</Btn><Btn onClick={() => setSure(false)}>Keep it</Btn></div></> : <Btn cls="danger" i="trash" onClick={() => setSure(true)}>Delete my account</Btn>}</>;
 }
 
+export const Appearance = ({ g }) => <Slider label="Appearance" cls="tabs" options={[{ k: 'auto', l: 'Automatic' }, { k: 'light', l: 'Light' }, { k: 'dark', l: 'Dark' }]} value={g.mode} onChange={g.setAppearance} />;
 export function MapStyle({ g }) {
-  return <><Slider label="Map style" cls="tabs" options={Object.entries(STYLES).map(([k, s]) => ({ k, l: s.l }))} value={g.style} onChange={g.setStyle} />
+  return <><Appearance g={g} />
     <Slider label="Show as" cls="tabs" options={[{ k: 'both', l: 'Auto' }, { k: 'heat', l: 'Hotspots' }, { k: 'pins', l: 'Pins' }]} value={g.look} onChange={g.setLook} /><p class="soft">{g.look === 'both' ? 'Hotspots from far away, pins as you zoom in.' : g.look === 'heat' ? 'Shows where reports build up.' : 'Shows every single report.'}</p><h3>Show on the map</h3><div class="types">{Object.entries(TYPES).map(([k, t]) => <button class={'type press ' + t.c + (g.hidden[k] ? ' off' : '')} aria-pressed={!g.hidden[k]} onClick={() => g.setHidden({ ...g.hidden, [k]: !g.hidden[k] })}><span class="kind"><Icon n={t.i} /></span>{t.l}</button>)}</div></>;
 }
 

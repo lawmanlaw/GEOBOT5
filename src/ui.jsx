@@ -25,8 +25,9 @@ import i_building from 'lucide-static/icons/building.svg?raw';
 import i_users from 'lucide-static/icons/users.svg?raw';
 import i_share from 'lucide-static/icons/share-2.svg?raw';
 import i_info from 'lucide-static/icons/info.svg?raw';
+import i_sun from 'lucide-static/icons/sun.svg?raw'; import i_moon from 'lucide-static/icons/moon.svg?raw';
 const logo = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M20 10c0 5-5.5 10.2-7.4 11.8a1 1 0 0 1-1.2 0C9.5 20.2 4 15 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3.1" fill="currentColor" stroke="none"/></svg>';
-const I = { mask, fist, door, car, bag, eye, map, list, siren, user, plus, minus, layers, locate, shield, x, back, phone, chat, ambulance, flame, finger, heart, card: cardIcon, out, trash, check, flag, mail, send, clock, logo, spot: i_spot, dark: i_dark, empty: i_empty, drink: i_drink, home: i_home, route: i_route, camera: i_camera, lock: i_lock, pulse: i_pulse, up: i_up, down: i_down, flat: i_flat, save: i_save, right: i_right, bell: i_bell, building: i_building, users: i_users, share: i_share, info: i_info };
+const I = { mask, fist, door, car, bag, eye, map, list, siren, user, plus, minus, layers, locate, shield, x, back, phone, chat, ambulance, flame, finger, heart, card: cardIcon, out, trash, check, flag, mail, send, clock, logo, sun: i_sun, moon: i_moon, spot: i_spot, dark: i_dark, empty: i_empty, drink: i_drink, home: i_home, route: i_route, camera: i_camera, lock: i_lock, pulse: i_pulse, up: i_up, down: i_down, flat: i_flat, save: i_save, right: i_right, bell: i_bell, building: i_building, users: i_users, share: i_share, info: i_info };
 for (const k in I) I[k] = I[k].replace(/<!--.*?-->/s, '');
 // The strings above are build-time files, never user input.
 export const Icon = ({ n, cls = '' }) => <span class={'icon ' + cls} aria-hidden="true" dangerouslySetInnerHTML={{ __html: I[n] }} />;

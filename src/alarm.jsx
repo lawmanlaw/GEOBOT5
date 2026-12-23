@@ -94,7 +94,7 @@ export function Privacy() {
     ['Medical details', 'Optional, and you agree to them separately. Only the officer who answers your alarm can open them, only while it is live. You can see who opened them and when. They stay locked for tests and cancelled alarms.'],
     ['What we never collect', 'Your ID number, your movements when no alarm or share is on, or your GBV records. Those stay on your phone, locked with your PIN.'],
     ['How long we keep things', 'Alarm records: 90 days, with the location wiped when the alarm closes, or within a day. Shared locations: wiped when you tap safe, or within 7 days of expiring. Your details: until you delete them.'],
-    ['Where it is kept', 'With Cloudflare, in Europe. The map comes from OpenFreeMap and place search from OpenStreetMap, so they see your internet address and what you search.'],
+    ['Where it is kept', 'With Cloudflare, in Europe. The map comes from Google Maps, or OpenFreeMap as a backup, and place search from OpenStreetMap. They see your internet address, the part of the map you look at and what you search. They are never sent your reports, alarms or details.'],
     ['Your choices', 'Change or delete your alarm details or your whole account at any time, under You. To ask for a copy, correct something or complain, write to info@neoterra.co.bw. You can also complain to the Information and Data Protection Commission.']];
   return <><p class="big">We take what gets help to you, and nothing else.</p>{S.map(([h, t]) => <section><h3>{h}</h3><p>{t}</p></section>)}<p class="soft">GeoBots is run by Neoterra, Gaborone. December 2026.</p></>;
 }
