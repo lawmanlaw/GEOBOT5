@@ -1,10 +1,14 @@
 // GeoBots API. One Worker, one D1 database, no dependencies.
 const MIN = 60e3, HOUR = 3600e3, DAY = 86400e3;
-const TYPES = ['robbery', 'assault', 'burglary', 'vehicle', 'theft', 'suspicious'];
+const TYPES = ['robbery', 'assault', 'burglary', 'vehicle', 'theft', 'suspicious', 'unsafe'];
+const REASONS = ['dark', 'muggings', 'empty', 'drinking'];
+const OUTCOMES = ['helped', 'false', 'handover', 'test'];
 const SERVICES = ['police', 'ambulance', 'fire'];
-const PRICES = { tsela: 2500, sireletsa: 5000 }; // thebe a month. The browser never sends a price.
+const PRICES = { legae: 2500, tsela: 5000 }; // thebe a month. The browser never sends a price.
 const METHODS = ['card', 'orange', 'myzaka', 'smega', 'bank'];
-const COOKIE = '__Host-gb';
+const COOKIE = '__Host-gb', DEVICE = '__Host-gbd';
+const COVER = { lat: -24.655, lng: 25.912, m: 20000 }; // where the anywhere alarm works
+const PHOTO_MAX = 220000; // bytes
 const FLAGS_TO_HIDE = 3;
 
 class Fail extends Error { constructor(status, message) { super(message); this.status = status; } }
@@ -12,6 +16,8 @@ const need = (ok, status, message) => { if (!ok) throw new Fail(status, message)
 
 const enc = new TextEncoder();
 const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+// Large values are chunked: spreading a photo into one call would overflow the stack
+const b64 = buf => { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(s); };
 const unb64u = s => { try { return Uint8Array.from(atob(String(s ?? '!').replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)); } catch { throw new Fail(400, 'That request was not readable.'); } };
 const random = n => b64u(crypto.getRandomValues(new Uint8Array(n)));
 const sha = async s => b64u(await crypto.subtle.digest('SHA-256', typeof s === 'string' ? enc.encode(s) : s));
@@ -23,6 +29,23 @@ function place(b) { // Botswana only
   need(Number.isFinite(b.lat) && Number.isFinite(b.lng), 400, 'That location is not valid.');
   need(b.lat > -27.1 && b.lat < -17.7 && b.lng > 19.9 && b.lng < 29.5, 400, 'GeoBots only covers Botswana for now.');
 }
+
+const metres = (a, b) => { const r = Math.PI / 180, x = (b.lng - a.lng) * r * Math.cos((a.lat + b.lat) * r / 2), y = (b.lat - a.lat) * r; return Math.hypot(x, y) * 6371008; };
+// Guests may paste phone numbers or plates about other people. Those never reach the public map.
+const redact = s => s.replace(/\bB\s?\d{3}\s?[A-Z]{3}\b/gi, '[removed]').replace(/\+?\d[\d\s-]{5,}\d/g, '[removed]').replace(/\S+@\S+\.\S+/g, '[removed]');
+
+/* Encryption for private details. The owner's id and field name are bound in, so a value cannot be moved to another row. */
+let dataKey;
+const getKey = env => dataKey ||= (need(env.DATA_KEY, 503, 'Private details are not switched on yet.'), crypto.subtle.importKey('raw', unb64u(env.DATA_KEY), 'AES-GCM', false, ['encrypt', 'decrypt']));
+async function seal(c, tag, bytes) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  return b64(iv) + '.' + b64(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(tag) }, await getKey(c.env), typeof bytes === 'string' ? enc.encode(bytes) : bytes));
+}
+async function unseal(c, tag, v) {
+  if (!v) return null; const [iv, ct] = v.split('.');
+  return crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64u(iv), additionalData: enc.encode(tag) }, await getKey(c.env), unb64u(ct));
+}
+const unsealJson = async (c, tag, v) => v ? JSON.parse(new TextDecoder().decode(await unseal(c, tag, v))) : null;
 
 async function limit(db, key, max, windowMs) {
   const now = Date.now();
@@ -41,6 +64,10 @@ function allowedOrigin(env, origin) {
   return !!env.PREVIEW_ORIGIN && new RegExp(env.PREVIEW_ORIGIN).test(origin);
 }
 
+/* Guests get a random code in a cookie so they can take their own report down. It is not linked to who they are. */
+const deviceOf = async c => { const raw = (c.req.headers.get('cookie') || '').split(/;\s*/).find(x => x.startsWith(DEVICE + '=')); return raw ? sha(raw.slice(DEVICE.length + 1)) : null; };
+async function mintDevice(c) { const v = random(16); c.out.append('set-cookie', `${DEVICE}=${v}; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Lax`); return sha(v); }
+
 /* Sessions */
 async function currentUser(c) {
   const raw = (c.req.headers.get('cookie') || '').split(/;\s*/).find(x => x.startsWith(COOKIE + '='));
@@ -54,16 +81,72 @@ async function signIn(c, user) {
   const token = random(32);
   await c.db.prepare('INSERT INTO sessions VALUES (?,?,?)').bind(await sha(token), user.id, Date.now() + 30 * DAY).run();
   setCookie(c, token, 30 * 86400);
+  const d = await deviceOf(c); // reports made as a guest on this device now belong to the account
+  if (d) await c.db.prepare('UPDATE incidents SET user_id = ?, device = NULL WHERE device = ?').bind(user.id, d).run();
   return profile(c, user);
 }
+const planOf = u => u.plan_until && u.plan_until > Date.now() ? u.plan : 'motse';
 async function profile(c, u) {
-  const [contacts, order, alert] = await c.db.batch([
+  const [contacts, order, alert, firm, home] = await c.db.batch([
     c.db.prepare('SELECT id, name, phone FROM contacts WHERE user_id = ? ORDER BY created_at').bind(u.id),
     c.db.prepare("SELECT ref, plan, amount, method, created_at AS createdAt FROM orders WHERE user_id = ? AND status = 'waiting'").bind(u.id),
-    c.db.prepare('SELECT id, service, started_at AS startedAt FROM alerts WHERE user_id = ? AND ended_at IS NULL AND expires_at > ? ORDER BY started_at DESC LIMIT 1').bind(u.id, Date.now())
+    c.db.prepare('SELECT id, service, started_at AS startedAt FROM alerts WHERE user_id = ? AND ended_at IS NULL AND expires_at > ? ORDER BY started_at DESC LIMIT 1').bind(u.id, Date.now()),
+    c.db.prepare('SELECT name, phone, active FROM firms WHERE id = ?').bind(u.role === 'responder' && u.firm_id || ''),
+    c.db.prepare('SELECT h.*, f.name AS firmName, f.phone AS firmPhone, f.active AS firmActive FROM homes h LEFT JOIN firms f ON f.id = h.firm_id WHERE h.user_id = ?').bind(u.id)
   ]);
-  const plan = u.plan_until && u.plan_until > Date.now() ? u.plan : 'motse';
-  return { user: { name: u.name, email: u.email, admin: u.role === 'admin', plan, contacts: contacts.results, order: order.results[0] || null, alert: alert.results[0] || null } };
+  const h = home.results[0];
+  return { user: { name: u.name, email: u.email, admin: u.role === 'admin', plan: planOf(u), until: u.plan_until, contacts: contacts.results, order: order.results[0] || null, alert: alert.results[0] || null,
+    firm: firm.results[0] || null,
+    home: h ? { ...await homeText(c, h), gate: !!h.gate, face: !!h.face, hasMedical: !!h.medical, firm: h.firm_id ? { id: h.firm_id, name: h.firmName, phone: h.firmPhone, active: !!h.firmActive } : null } : null,
+    alarm: await openAlarm(c, u.id) } };
+}
+const homeText = async (c, h) => ({ spot: await unsealJson(c, h.user_id + ':spot', h.spot), details: await unsealJson(c, h.user_id + ':details', h.details) });
+async function openAlarm(c, uid) {
+  const a = await c.db.prepare(`SELECT a.id, a.kind, a.test, a.status, a.eta_at AS eta, a.created_at AS at, f.name AS firm, f.phone FROM alarms a JOIN firms f ON f.id = a.firm_id
+    WHERE a.user_id = ? AND a.status != 'closed' AND a.cancelled_at IS NULL AND a.created_at > ?`).bind(uid, Date.now() - 3 * HOUR).first();
+  return a && { ...a, test: !!a.test };
+}
+
+/* Push. Messages carry no content: the phone asks the API what to show, so nothing private passes through Google or Apple. */
+const PUSH_HOSTS = /^(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|[\w.-]+\.push\.apple\.com|[\w.-]+\.notify\.windows\.com)$/;
+async function vapid(c) {
+  let row = await c.db.prepare("SELECT value FROM settings WHERE key = 'vapid'").first();
+  if (!row) {
+    const k = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    const v = { pub: g64(await crypto.subtle.exportKey('raw', k.publicKey)), jwk: await crypto.subtle.exportKey('jwk', k.privateKey) };
+    await c.db.prepare("INSERT OR IGNORE INTO settings VALUES ('vapid', ?)").bind(await seal(c, 'vapid', JSON.stringify(v))).run();
+    row = await c.db.prepare("SELECT value FROM settings WHERE key = 'vapid'").first();
+  }
+  return unsealJson(c, 'vapid', row.value);
+}
+const g64 = b => b64u(b);
+async function notify(c, sql, ...args) {
+  try {
+    const { results } = await c.db.prepare('SELECT endpoint FROM push WHERE user_id IN (' + sql + ') LIMIT 50').bind(...args).all();
+    if (!results.length) return;
+    const v = await vapid(c), key = await crypto.subtle.importKey('jwk', v.jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+    await Promise.all(results.map(async ({ endpoint }) => {
+      const body = b64u(enc.encode('{"typ":"JWT","alg":"ES256"}')) + '.' + b64u(enc.encode(JSON.stringify({ aud: new URL(endpoint).origin, exp: Math.floor(Date.now() / 1000) + 3600, sub: 'mailto:info@neoterra.co.bw' })));
+      const sig = b64u(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, enc.encode(body)));
+      const r = await fetch(endpoint, { method: 'POST', redirect: 'manual', headers: { ttl: '300', urgency: 'high', authorization: `vapid t=${body}.${sig}, k=${v.pub}` } });
+      if (r.status === 404 || r.status === 410) await c.db.prepare('DELETE FROM push WHERE endpoint = ?').bind(endpoint).run();
+    }));
+  } catch (e) { console.error('push', String(e)); }
+}
+const later = (c, p) => c.ctx?.waitUntil ? c.ctx.waitUntil(p) : p;
+
+/* A firm sees a member's private details only while that member's alarm is open */
+async function firmAlarm(c, x) {
+  const a = await c.db.prepare('SELECT * FROM alarms WHERE id = ?').bind(x).first();
+  need(a, 404, 'That alarm was not found.'); need(c.user.role === 'responder' && a.firm_id === c.user.firm_id, 403, 'That alarm belongs to another firm.');
+  need(a.status !== 'closed' && a.created_at > Date.now() - 3 * HOUR, 410, 'That alarm is closed, so its details are locked.');
+  return a;
+}
+const logView = (c, a, what) => c.db.prepare('INSERT OR IGNORE INTO views VALUES (?,?,?,?,?)').bind(`${a.id}:${what}:${c.user.id}`, a.user_id, c.user.name, what, Date.now()).run();
+async function image(c, uid, what, v) {
+  need(v, 404, 'No photo was added.'); const bytes = await unseal(c, `${uid}:${what}`, v);
+  c.out.set('content-type', 'image/jpeg'); c.out.set('content-security-policy', "default-src 'none'"); c.out.set('cache-control', 'private, no-store');
+  return new Response(bytes, { headers: c.out });
 }
 
 /* Passkeys */
@@ -105,8 +188,9 @@ async function sendCode(env, email, code) {
 }
 const emailReady = env => !!(env.RESEND_API_KEY && env.MAIL_FROM);
 
-const incidentOut = (r, uid) => ({ id: r.id, type: r.type, lat: r.lat, lng: r.lng, note: r.note, time: r.happened_at,
-  confirms: r.confirms, mine: !!uid && r.user_id === uid, ...(r.status !== 'live' && { hidden: true }) });
+const isMine = (r, c) => !!(c.user && r.user_id === c.user.id) || !!(r.device && r.device === c.device);
+const incidentOut = (r, c) => ({ id: r.id, type: r.type, lat: r.lat, lng: r.lng, note: r.note, time: r.happened_at, confirms: r.confirms, ...(r.reason && { reason: r.reason }),
+  ...(!r.user_id && { guest: true }), ...(isMine(r, c) && { mine: true }), ...(r.status !== 'live' && { hidden: true }) });
 const ownAlert = async (c, x) => { const a = await c.db.prepare('SELECT * FROM alerts WHERE id = ?').bind(x).first();
   need(a, 404, 'That alert was not found.'); need(a.user_id === c.user.id, 403, 'That alert is not yours.'); return a; };
 
@@ -171,33 +255,44 @@ const R = [
     return signIn(c, await c.db.prepare('SELECT * FROM users WHERE id = ?').bind(k.user_id).first());
   }],
   ['POST', '/auth/out', 0, async c => { if (c.sessionHash) await c.db.prepare('DELETE FROM sessions WHERE hash = ?').bind(c.sessionHash).run(); setCookie(c, '', 0); return { ok: true }; }],
-  ['DELETE', '/me', 1, async c => { await c.db.prepare('DELETE FROM users WHERE id = ?').bind(c.user.id).run(); setCookie(c, '', 0); return { ok: true }; }],
+  ['DELETE', '/me', 1, async c => { await c.db.batch(['passkeys', 'sessions', 'homes', 'alarms', 'push', 'contacts', 'alerts', 'views'].map(t => c.db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(c.user.id)).concat(c.db.prepare('DELETE FROM users WHERE id = ?').bind(c.user.id))); setCookie(c, '', 0); return { ok: true }; }],
 
   ['GET', '/incidents', 0, async c => {
-    const { results } = await c.db.prepare(`SELECT * FROM incidents WHERE happened_at > ?1 AND (status = 'live' OR (status = 'hidden' AND user_id = ?2))
-      ORDER BY happened_at DESC LIMIT 1000`).bind(Date.now() - 30 * DAY, c.user?.id || '').all();
-    return { incidents: results.map(r => incidentOut(r, c.user?.id)) };
+    const since = Number(new URL(c.req.url).searchParams.get('since')) || 0; c.device = await deviceOf(c); const at = Date.now();
+    const { results } = await c.db.prepare(`SELECT * FROM incidents WHERE created_at > ?1 AND (status = 'live' OR (status = 'hidden' AND (user_id = ?2 OR device = ?3)))
+      ORDER BY created_at DESC LIMIT 5000`).bind(since, c.user?.id || '', c.device || '').all();
+    return { at, incidents: results.map(r => incidentOut(r, c)) };
   }],
-  ['POST', '/incidents', 1, async (c, b) => {
-    need(TYPES.includes(b.type), 400, 'Choose what happened.'); place(b);
-    const now = Date.now(), t = Number(b.time);
-    need(Number.isFinite(t) && t <= now + MIN && t > now - 7 * DAY, 400, 'Reports can go back 7 days.');
-    await limit(c.db, 'report:' + c.user.id, 5, HOUR);
-    const r = { id: id(), user_id: c.user.id, type: b.type, lat: b.lat, lng: b.lng, note: text(b.note, 240), happened_at: Math.round(t), confirms: 0, status: 'live' };
-    await c.db.prepare('INSERT INTO incidents (id,user_id,type,lat,lng,note,happened_at,created_at) VALUES (?,?,?,?,?,?,?,?)')
-      .bind(r.id, r.user_id, r.type, r.lat, r.lng, r.note, r.happened_at, now).run();
-    return { incident: incidentOut(r, c.user.id) };
+  // Open to guests. An unsafe spot can carry up to five points at once.
+  ['POST', '/incidents', 0, async (c, b) => {
+    need(TYPES.includes(b.type), 400, 'Choose what happened.');
+    const unsafe = b.type === 'unsafe', points = unsafe && Array.isArray(b.points) ? b.points : [b];
+    need(points.length > 0 && points.length <= 5, 400, 'You can mark up to five spots at a time.');
+    points.forEach(p => { need(p && typeof p === 'object', 400, 'That location is not valid.'); place(p); });
+    need(!unsafe || REASONS.includes(b.reason), 400, 'Choose why it feels unsafe.');
+    const now = Date.now(), t = unsafe ? now : Number(b.time);
+    need(Number.isFinite(t) && t <= now + MIN && t > now - 366 * DAY, 400, 'Reports can go back one year.');
+    if (c.user) await limit(c.db, 'report:' + c.user.id, 10, HOUR);
+    else {
+      c.device = await deviceOf(c) || await mintDevice(c);
+      await limit(c.db, 'report:' + c.device, 5, HOUR); await limit(c.db, 'reportip:' + c.ip, 40, HOUR); await limit(c.db, 'reportall', 2000, DAY);
+    }
+    const rows = points.map(p => ({ id: id(), user_id: c.user?.id || null, device: c.user ? null : c.device, type: b.type, reason: unsafe ? b.reason : null, lat: p.lat, lng: p.lng,
+      note: redact(text(b.note, 240)).slice(0, 240), happened_at: Math.round(t), confirms: 0, status: 'live' }));
+    await c.db.batch(rows.map(r => c.db.prepare('INSERT INTO incidents (id,user_id,device,type,reason,lat,lng,note,happened_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .bind(r.id, r.user_id, r.device, r.type, r.reason, r.lat, r.lng, r.note, r.happened_at, now)));
+    return { incidents: rows.map(r => incidentOut(r, c)) };
   }],
-  ['DELETE', '/incidents/:id', 1, async (c, b, x) => {
-    const r = await c.db.prepare('SELECT user_id FROM incidents WHERE id = ?').bind(x).first();
-    need(r, 404, 'That report was not found.'); need(r.user_id === c.user.id || c.user.role === 'admin', 403, 'That report is not yours.');
-    await c.db.batch([c.db.prepare('DELETE FROM incidents WHERE id = ?').bind(x), audit(c.db, c.user.id, 'incident.delete', x)]);
+  ['DELETE', '/incidents/:id', 0, async (c, b, x) => {
+    c.device = await deviceOf(c); const r = await c.db.prepare('SELECT user_id, device FROM incidents WHERE id = ?').bind(x).first();
+    need(r, 404, 'That report was not found.'); need(isMine(r, c) || c.user?.role === 'admin', 403, 'That report is not yours.');
+    await c.db.batch([c.db.prepare('DELETE FROM incidents WHERE id = ?').bind(x), audit(c.db, c.user?.id || 'guest', 'incident.delete', x)]);
     return { ok: true };
   }],
   ['POST', '/incidents/:id/vote', 1, async (c, b, x) => {
     need(b.kind === 'confirm' || b.kind === 'flag', 400, 'That vote is not valid.');
-    const r = await c.db.prepare("SELECT user_id FROM incidents WHERE id = ? AND status = 'live'").bind(x).first();
-    need(r, 404, 'That report was not found.'); need(r.user_id !== c.user.id, 400, 'You cannot vote on your own report.');
+    c.device = await deviceOf(c); const r = await c.db.prepare("SELECT user_id, device FROM incidents WHERE id = ? AND status = 'live'").bind(x).first();
+    need(r, 404, 'That report was not found.'); need(!isMine(r, c), 400, 'You cannot vote on your own report.');
     await limit(c.db, 'vote:' + c.user.id, 60, HOUR);
     // Counts are recomputed from the votes table, so repeats and races cannot inflate them.
     await c.db.batch([
@@ -209,7 +304,6 @@ const R = [
     const n = await c.db.prepare('SELECT confirms, status FROM incidents WHERE id = ?').bind(x).first();
     return { confirms: n.confirms, hidden: n.status !== 'live' };
   }],
-  ['GET', '/notices', 0, async c => ({ notices: (await c.db.prepare('SELECT id, kind, title, body, source, created_at AS time FROM notices ORDER BY created_at DESC LIMIT 100').all()).results })],
 
   ['POST', '/contacts', 1, async (c, b) => {
     const name = text(b.name, 40), phone = text(b.phone, 20).replace(/[^\d+]/g, '');
@@ -269,10 +363,12 @@ const R = [
   ['GET', '/admin', 2, async c => {
     const [q, o, n] = await c.db.batch([
       c.db.prepare("SELECT id, type, note, flags, confirms, status, happened_at AS time FROM incidents WHERE status = 'hidden' OR flags > 0 ORDER BY flags DESC LIMIT 100"),
-      c.db.prepare("SELECT o.ref, o.plan, o.amount, o.method, u.name FROM orders o JOIN users u ON u.id = o.user_id WHERE o.status = 'waiting' ORDER BY o.created_at LIMIT 100"),
+      c.db.prepare("SELECT o.ref, o.plan, o.amount, o.method, u.name, u.id AS uid, h.details FROM orders o JOIN users u ON u.id = o.user_id LEFT JOIN homes h ON h.user_id = o.user_id WHERE o.status = 'waiting' ORDER BY o.created_at LIMIT 100"),
       c.db.prepare("SELECT (SELECT count(*) FROM users) AS members, (SELECT count(*) FROM incidents WHERE status = 'live') AS reports")
     ]);
-    return { queue: q.results, orders: o.results, totals: n.results[0] };
+    // The phone number is opened only so the team can arrange payment
+    const orders = await Promise.all(o.results.map(async ({ details, uid, ...r }) => ({ ...r, phone: (await unsealJson(c, uid + ':details', details))?.phone || null })));
+    return { queue: q.results, orders, totals: n.results[0] };
   }],
   ['POST', '/admin/incidents/:id', 2, async (c, b, x) => {
     need(b.status === 'live' || b.status === 'removed', 400, 'That status is not valid.');
@@ -282,19 +378,158 @@ const R = [
     return { ok: true };
   }],
   ['POST', '/admin/orders/:ref', 2, async (c, b, x) => {
+    const h = await c.db.prepare("SELECT h.spot, h.details, h.firm_id FROM orders o LEFT JOIN homes h ON h.user_id = o.user_id WHERE o.ref = ? AND o.status = 'waiting'").bind(x).first();
+    need(!h || (h.spot && h.details && h.firm_id), 409, 'This member has not finished the alarm set up, so do not take payment yet.');
     const o = await c.db.prepare("UPDATE orders SET status = 'paid', paid_at = ? WHERE ref = ? AND status = 'waiting' RETURNING user_id, plan").bind(Date.now(), x).first();
     need(o, 404, 'That order is not waiting.');
     await c.db.batch([c.db.prepare('UPDATE users SET plan = ?, plan_until = ? WHERE id = ?').bind(o.plan, Date.now() + 31 * DAY, o.user_id), audit(c.db, c.user.id, 'order.paid', x)]);
     return { ok: true };
   }],
-  ['POST', '/admin/notices', 2, async (c, b) => {
-    const n = { id: id(), kind: b.kind, title: text(b.title, 80), body: text(b.body, 600), source: text(b.source, 80) };
-    need(['wanted', 'missing'].includes(n.kind) && n.title && n.body && n.source, 400, 'A notice needs a title, details and an official source.');
-    await c.db.batch([c.db.prepare('INSERT INTO notices VALUES (?,?,?,?,?,?)').bind(n.id, n.kind, n.title, n.body, n.source, Date.now()), audit(c.db, c.user.id, 'notice.add', n.id)]);
-    return { ok: true };
+
+  /* Alarm set up. Each step saves on its own, and only fields that were sent change. */
+  ['GET', '/firms', 0, async c => ({ firms: (await c.db.prepare('SELECT id, name FROM firms WHERE active = 1 ORDER BY name').all()).results })],
+  ['POST', '/home', 1, async (c, b) => {
+    const u = c.user.id, now = Date.now(); await limit(c.db, 'home:' + u, 60, HOUR);
+    const had = await c.db.prepare('SELECT consent_at FROM homes WHERE user_id = ?').bind(u).first();
+    need(had || b.consent === true, 400, 'Agree to how your details are used first.');
+    const set = {};
+    if (b.spot) { place(b.spot); need(metres(b.spot, COVER) < COVER.m, 400, 'Alarm homes have to be in or around Gaborone for now.'); set.spot = await seal(c, u + ':spot', JSON.stringify({ lat: b.spot.lat, lng: b.spot.lng })); }
+    if (b.details) {
+      const d = { name: text(b.details.name, 60), phone: text(b.details.phone, 20).replace(/[^\d+]/g, ''), house: text(b.details.house, 60), directions: text(b.details.directions, 300) };
+      need(d.name, 400, 'Add your full name.'); need(/^\+?\d{7,15}$/.test(d.phone), 400, 'Check your phone number.'); need(d.house, 400, 'Add your house or plot number.');
+      set.details = await seal(c, u + ':details', JSON.stringify(d));
+    }
+    if (b.medical !== undefined) {
+      if (b.medical === null) { set.medical = null; set.medical_consent_at = null; }
+      else {
+        need(b.medicalConsent === true, 400, 'Tick the box to agree to share medical details in an emergency.');
+        const m = { blood: ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'].includes(b.medical.blood) ? b.medical.blood : '', allergies: text(b.medical.allergies, 200), notes: text(b.medical.notes, 300) };
+        need(m.blood || m.allergies || m.notes, 400, 'Add at least one detail, or skip this step.');
+        set.medical = await seal(c, u + ':medical', JSON.stringify(m)); set.medical_consent_at = now;
+      }
+    }
+    for (const k of ['gate', 'face']) if (b[k] !== undefined) {
+      if (b[k] === null) { set[k] = null; continue; }
+      const p = unb64u(b[k]); need(p.length <= PHOTO_MAX && p[0] === 0xff && p[1] === 0xd8 && p[2] === 0xff, 400, 'That photo could not be used. Try another one.');
+      set[k] = await seal(c, `${u}:${k}`, p);
+    }
+    if (b.firm) { need(await c.db.prepare('SELECT 1 FROM firms WHERE id = ? AND active = 1').bind(String(b.firm)).first(), 400, 'Choose a security firm from the list.'); set.firm_id = b.firm; }
+    const cols = Object.keys(set);
+    await c.db.batch([
+      c.db.prepare('INSERT OR IGNORE INTO homes (user_id, consent_at, updated_at) VALUES (?,?,?)').bind(u, now, now),
+      c.db.prepare(`UPDATE homes SET ${cols.map(k => k + ' = ?, ').join('')}updated_at = ? WHERE user_id = ?`).bind(...cols.map(k => set[k]), now, u)
+    ]);
+    return profile(c, c.user);
   }],
-  ['DELETE', '/admin/notices/:id', 2, async (c, b, x) => { await c.db.batch([c.db.prepare('DELETE FROM notices WHERE id = ?').bind(x), audit(c.db, c.user.id, 'notice.delete', x)]); return { ok: true }; }]
-].map(([m, p, a, h]) => ({ m, a, h, re: new RegExp('^/api' + p.replace(/:\w+/, '([\\w-]{1,64})') + '$') }));
+  ['DELETE', '/home', 1, async c => { need(!await openAlarm(c, c.user.id), 409, 'Close your alarm first.'); await c.db.prepare('DELETE FROM homes WHERE user_id = ?').bind(c.user.id).run(); return profile(c, c.user); }],
+  ['GET', '/home/medical', 1, async c => ({ medical: await unsealJson(c, c.user.id + ':medical', (await c.db.prepare('SELECT medical FROM homes WHERE user_id = ?').bind(c.user.id).first())?.medical) })],
+  ['GET', '/home/photo/:what', 1, async (c, b, w) => { need(w === 'gate' || w === 'face', 404, 'Nothing here.'); return image(c, c.user.id, w, (await c.db.prepare(`SELECT ${w} AS p FROM homes WHERE user_id = ?`).bind(c.user.id).first())?.p); }],
+  ['GET', '/views', 1, async c => ({ views: (await c.db.prepare('SELECT viewer, what, at FROM views WHERE user_id = ? ORDER BY at DESC LIMIT 50').bind(c.user.id).all()).results })],
+
+  /* The alarm */
+  ['GET', '/alarm', 1, async c => ({ alarm: await openAlarm(c, c.user.id) })],
+  ['POST', '/alarm', 1, async (c, b) => {
+    const u = c.user, plan = planOf(u), now = Date.now(), call = ' Call 999 now.';
+    need(plan !== 'motse', 402, 'The alarm needs an active plan.' + call);
+    const h = await c.db.prepare('SELECT h.*, f.active FROM homes h JOIN firms f ON f.id = h.firm_id WHERE h.user_id = ?').bind(u.id).first();
+    need(h && h.spot && h.details, 409, 'Your alarm set up is not finished.' + call); need(h.active, 409, 'Your security firm is not taking alarms right now.' + call);
+    const home = await unsealJson(c, u.id + ':spot', h.spot), gps = Number.isFinite(b.lat) && Number.isFinite(b.lng) ? { lat: b.lat, lng: b.lng, accuracy: Number(b.accuracy) || null } : null;
+    let kind = 'home', spot = home;
+    if (plan === 'tsela' && b.away === true) {
+      need(gps, 400, 'Your location is needed to send help to you.' + call); need(metres(gps, COVER) < COVER.m, 409, 'You are outside the area security covers.' + call);
+      kind = 'away'; spot = gps;
+    }
+    await limit(c.db, 'alarm:' + u.id, 30, HOUR);
+    const x = id();
+    await c.db.batch([
+      c.db.prepare("UPDATE alarms SET status = 'closed', closed_at = ?1 WHERE user_id = ?2 AND status != 'closed' AND created_at < ?3").bind(now, u.id, now - 3 * HOUR),
+      c.db.prepare('INSERT INTO alarms (id,user_id,firm_id,kind,test,spot,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING').bind(x, u.id, h.firm_id, kind, b.test === true ? 1 : 0, await seal(c, x + ':spot', JSON.stringify(spot)), now, now)
+    ]);
+    later(c, notify(c, "SELECT id FROM users WHERE role = 'responder' AND firm_id = ?", h.firm_id));
+    return { alarm: await openAlarm(c, u.id) }; // pressing twice returns the same alarm
+  }],
+  ['POST', '/alarm/move', 1, async (c, b) => {
+    place(b); const a = await c.db.prepare("SELECT id FROM alarms WHERE user_id = ? AND kind = 'away' AND status != 'closed' AND cancelled_at IS NULL").bind(c.user.id).first(); need(a, 404, 'No alarm is open.');
+    await c.db.prepare('UPDATE alarms SET spot = ?, updated_at = ? WHERE id = ?').bind(await seal(c, a.id + ':spot', JSON.stringify({ lat: b.lat, lng: b.lng, accuracy: Number(b.accuracy) || null })), Date.now(), a.id).run(); return { ok: true };
+  }],
+  // The firm still sees a cancelled alarm until they close it, so they can call back and check.
+  ['POST', '/alarm/cancel', 1, async c => {
+    const a = await c.db.prepare("UPDATE alarms SET cancelled_at = ?1, updated_at = ?1 WHERE user_id = ?2 AND status != 'closed' AND cancelled_at IS NULL RETURNING firm_id").bind(Date.now(), c.user.id).first();
+    if (a) later(c, notify(c, "SELECT id FROM users WHERE role = 'responder' AND firm_id = ?", a.firm_id)); return { ok: true };
+  }],
+
+  /* Security firm */
+  ['GET', '/invite/:token', 0, async (c, b, x) => { const f = await c.db.prepare('SELECT f.name FROM invites i JOIN firms f ON f.id = i.firm_id WHERE i.hash = ? AND i.used_at IS NULL AND i.expires_at > ?').bind(await sha(x), Date.now()).first(); need(f, 404, 'This invite has been used or has expired. Ask for a new one.'); return { firm: f.name }; }],
+  ['POST', '/join', 1, async (c, b) => {
+    need(c.user.role === 'member', 409, 'This account already has a team role.');
+    const i = await c.db.prepare('UPDATE invites SET used_at = ?1 WHERE hash = ?2 AND used_at IS NULL AND expires_at > ?1 RETURNING firm_id').bind(Date.now(), await sha(String(b.token))).first();
+    need(i, 404, 'This invite has been used or has expired. Ask for a new one.');
+    await c.db.batch([c.db.prepare("UPDATE users SET role = 'responder', firm_id = ? WHERE id = ?").bind(i.firm_id, c.user.id), audit(c.db, c.user.id, 'firm.join', i.firm_id)]);
+    return profile(c, { ...c.user, role: 'responder', firm_id: i.firm_id });
+  }],
+  ['GET', '/firm', 1, async c => {
+    need(c.user.role === 'responder', 403, 'Only security firm staff can see this.');
+    const [open, past, clients] = await c.db.batch([
+      c.db.prepare(`SELECT a.*, r.name AS responder, h.details, h.gate IS NOT NULL AS gate, h.face IS NOT NULL AS face, h.medical IS NOT NULL AS med FROM alarms a LEFT JOIN homes h ON h.user_id = a.user_id LEFT JOIN users r ON r.id = a.responder_id
+        WHERE a.firm_id = ? AND a.status != 'closed' AND a.created_at > ? ORDER BY a.test, a.created_at DESC`).bind(c.user.firm_id, Date.now() - 3 * HOUR),
+      c.db.prepare("SELECT a.id, a.kind, a.test, a.outcome, a.created_at AS at, a.closed_at AS closed, u.name FROM alarms a JOIN users u ON u.id = a.user_id WHERE a.firm_id = ? AND a.status = 'closed' ORDER BY a.created_at DESC LIMIT 30").bind(c.user.firm_id),
+      c.db.prepare('SELECT u.name, u.plan FROM homes h JOIN users u ON u.id = h.user_id WHERE h.firm_id = ? AND u.plan_until > ? ORDER BY u.name LIMIT 1000').bind(c.user.firm_id, Date.now())
+    ]);
+    return { past: past.results, clients: clients.results, open: await Promise.all(open.results.map(async a => {
+      const d = await unsealJson(c, a.user_id + ':details', a.details) || {};
+      return { id: a.id, kind: a.kind, test: !!a.test, status: a.status, cancelled: !!a.cancelled_at, at: a.created_at, updated: a.updated_at, eta: a.eta_at, responder: a.responder, takenByMe: a.responder_id === c.user.id,
+        name: d.name, phone: d.phone, ...(a.kind === 'home' && { house: d.house, directions: d.directions, gate: !!a.gate }), face: !!a.face, hasMedical: !!a.med, ...await unsealJson(c, a.id + ':spot', a.spot) };
+    })) };
+  }],
+  ['POST', '/firm/alarms/:id/coming', 1, async (c, b, x) => {
+    const a = await firmAlarm(c, x), m = Math.round(Number(b.minutes)); need(m >= 1 && m <= 60, 400, 'Choose how many minutes away you are.');
+    const r = await c.db.prepare("UPDATE alarms SET status = 'coming', responder_id = ?1, eta_at = ?2, updated_at = ?3 WHERE id = ?4 AND (status = 'sent' OR (status = 'coming' AND responder_id = ?1)) RETURNING id").bind(c.user.id, Date.now() + m * MIN, Date.now(), x).first();
+    need(r, 409, 'A colleague has already taken this alarm.'); later(c, notify(c, 'SELECT ?', a.user_id)); return { ok: true };
+  }],
+  ['POST', '/firm/alarms/:id/arrived', 1, async (c, b, x) => { const a = await firmAlarm(c, x); need(a.status === 'coming', 409, 'Take the alarm first.'); await c.db.prepare("UPDATE alarms SET status = 'arrived', updated_at = ? WHERE id = ? AND status = 'coming'").bind(Date.now(), x).run(); later(c, notify(c, 'SELECT ?', a.user_id)); return { ok: true }; }],
+  ['POST', '/firm/alarms/:id/close', 1, async (c, b, x) => {
+    const a = await firmAlarm(c, x); need(OUTCOMES.includes(b.outcome), 400, 'Choose how it ended.');
+    need(a.status !== 'sent' || a.cancelled_at || a.test, 409, 'Someone has to respond before this alarm can be closed.');
+    await c.db.batch([c.db.prepare("UPDATE alarms SET status = 'closed', outcome = ?, closed_at = ?, spot = NULL WHERE id = ?").bind(b.outcome, Date.now(), x), audit(c.db, c.user.id, 'alarm.' + b.outcome, x)]); later(c, notify(c, 'SELECT ?', a.user_id)); return { ok: true };
+  }],
+  // Medical details open only for the person who took the alarm, only while it is live, and the member is told.
+  ['GET', '/firm/alarms/:id/medical', 1, async (c, b, x) => {
+    const a = await firmAlarm(c, x); need(!a.test && !a.cancelled_at, 403, 'Medical details stay locked for tests and cancelled alarms.');
+    need(a.status !== 'sent' && a.responder_id === c.user.id, 403, 'Take the alarm first to see medical details.');
+    await logView(c, a, 'medical'); return { medical: await unsealJson(c, a.user_id + ':medical', (await c.db.prepare('SELECT medical FROM homes WHERE user_id = ?').bind(a.user_id).first())?.medical) };
+  }],
+  ['GET', '/firm/alarms/:id/photo/:what', 1, async (c, b, x, w) => {
+    need(w === 'gate' || w === 'face', 404, 'Nothing here.'); const a = await firmAlarm(c, x); need(w === 'face' || a.kind === 'home', 403, 'This alarm is not at the home.');
+    const p = (await c.db.prepare(`SELECT ${w} AS p FROM homes WHERE user_id = ?`).bind(a.user_id).first())?.p; if (p) await logView(c, a, w); return image(c, a.user_id, w, p);
+  }],
+
+  /* Push */
+  ['GET', '/push/key', 1, async c => ({ key: (await vapid(c)).pub })],
+  ['POST', '/push', 1, async (c, b) => {
+    let u; try { u = new URL(String(b.endpoint)); } catch { throw new Fail(400, 'Notifications could not be switched on.'); }
+    need(u.protocol === 'https:' && !u.port && PUSH_HOSTS.test(u.hostname) && u.href.length < 1000, 400, 'Notifications are not supported in this browser.');
+    await limit(c.db, 'push:' + c.user.id, 20, DAY);
+    await c.db.prepare('INSERT INTO push VALUES (?,?,?) ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id').bind(u.href, c.user.id, Date.now()).run(); return { ok: true };
+  }],
+  ['GET', '/push/latest', 0, async c => {
+    if (c.user?.role === 'responder') { const n = await c.db.prepare("SELECT count(*) AS n, min(test) AS t FROM alarms WHERE firm_id = ? AND status = 'sent' AND cancelled_at IS NULL AND created_at > ?").bind(c.user.firm_id, Date.now() - 3 * HOUR).first();
+      return n.n ? { title: n.t ? 'Test alarm' : 'Alarm', body: n.n > 1 ? n.n + ' members need help. Open GeoBots.' : 'A member needs help. Open GeoBots.', loud: true } : { title: 'Alarm update', body: 'Open GeoBots for the latest.' }; }
+    const a = c.user && await openAlarm(c, c.user.id); if (!a) return { title: 'GeoBots', body: 'Your alarm has been closed.' };
+    return { title: a.firm, body: a.status === 'coming' ? 'Help is on the way.' : a.status === 'arrived' ? 'Help has arrived.' : 'Your alarm was sent.' };
+  }],
+
+  /* Admin: firms */
+  ['GET', '/admin/firms', 2, async c => ({ firms: (await c.db.prepare("SELECT f.*, (SELECT count(*) FROM users WHERE firm_id = f.id AND role = 'responder') AS staff, (SELECT count(*) FROM homes WHERE firm_id = f.id) AS members FROM firms f ORDER BY f.name").all()).results })],
+  ['POST', '/admin/firms', 2, async (c, b) => {
+    const f = { id: id(), name: text(b.name, 60), phone: text(b.phone, 20).replace(/[^\d+]/g, '') }; need(f.name, 400, 'Add the firm name.'); need(/^\+?\d{3,15}$/.test(f.phone), 400, 'Add the control room number.');
+    await c.db.batch([c.db.prepare('INSERT INTO firms VALUES (?,?,?,1,?)').bind(f.id, f.name, f.phone, Date.now()), audit(c.db, c.user.id, 'firm.add', f.id)]); return { firm: f };
+  }],
+  ['POST', '/admin/firms/:id/active', 2, async (c, b, x) => { await c.db.batch([c.db.prepare('UPDATE firms SET active = ? WHERE id = ?').bind(b.active ? 1 : 0, x), audit(c.db, c.user.id, b.active ? 'firm.on' : 'firm.pause', x)]); return { ok: true }; }],
+  ['POST', '/admin/firms/:id/invite', 2, async (c, b, x) => {
+    need(await c.db.prepare('SELECT 1 FROM firms WHERE id = ?').bind(x).first(), 404, 'That firm was not found.'); const t = random(24);
+    await c.db.batch([c.db.prepare('INSERT INTO invites (hash, firm_id, expires_at) VALUES (?,?,?)').bind(await sha(t), x, Date.now() + 3 * DAY), audit(c.db, c.user.id, 'firm.invite', x)]); return { token: t };
+  }]
+].map(([m, p, a, h]) => ({ m, a, h, re: new RegExp('^/api' + p.replace(/:\w+/g, '([\\w-]{1,64})') + '$') }));
 
 export default {
   async fetch(req, env, ctx) {
@@ -306,25 +541,28 @@ export default {
       const route = hit.find(r => r.m === req.method); need(route, 405, 'That is not allowed here.');
       const origin = req.headers.get('origin');
       if (req.method !== 'GET') need(allowedOrigin(env, origin), 403, 'Requests from this site are not allowed.');
-      const c = { req, env, out, origin, db: env.DB, ip: req.headers.get('x-vercel-forwarded-for') || req.headers.get('cf-connecting-ip') || 'local' };
+      const c = { req, env, ctx, out, origin, db: env.DB, ip: req.headers.get('x-vercel-forwarded-for') || req.headers.get('cf-connecting-ip') || 'local' };
       c.user = await currentUser(c);
       need(!route.a || c.user, 401, 'Sign in first.'); need(route.a < 2 || c.user.role === 'admin', 403, 'Only the GeoBots team can do that.');
       let body = {};
       if (req.method === 'POST') {
-        const raw = await req.text(); need(raw.length < 16384, 413, 'That is too much text.');
+        const raw = await req.text(); need(raw.length < (url.pathname === '/api/home' ? 700000 : 16384), 413, 'That is too large to send.');
         try { body = raw ? JSON.parse(raw) : {}; } catch { throw new Fail(400, 'That request was not readable.'); }
         need(body && typeof body === 'object' && !Array.isArray(body), 400, 'That request was not readable.');
       }
-      return reply(await route.h(c, body, url.pathname.match(route.re)[1]));
+      const done = await route.h(c, body, ...url.pathname.match(route.re).slice(1));
+      return done instanceof Response ? done : reply(done);
     } catch (e) {
       if (e instanceof Fail) return reply({ error: e.message }, e.status);
-      console.error(JSON.stringify({ path: url.pathname.replace(/track\/.*/, 'track'), error: String(e?.stack || e) }));
+      console.error(JSON.stringify({ path: url.pathname.replace(/(track|invite)\/.*/, '$1'), error: String(e?.stack || e) }));
       return reply({ error: 'Something went wrong on our side. Try again.' }, 500);
     }
   },
   async scheduled(event, env) { // daily tidy up
     const now = Date.now();
     await env.DB.batch(['sessions', 'codes', 'challenges'].map(t => env.DB.prepare(`DELETE FROM ${t} WHERE expires_at < ?`).bind(now))
-      .concat(env.DB.prepare('DELETE FROM limits WHERE reset_at < ?').bind(now), env.DB.prepare('DELETE FROM alerts WHERE expires_at < ?').bind(now - 7 * DAY)));
+      .concat(env.DB.prepare('DELETE FROM limits WHERE reset_at < ?').bind(now), env.DB.prepare('DELETE FROM alerts WHERE expires_at < ?').bind(now - 7 * DAY),
+        env.DB.prepare('DELETE FROM invites WHERE expires_at < ?').bind(now), env.DB.prepare("UPDATE alarms SET status = 'closed', spot = NULL, closed_at = ?1 WHERE status != 'closed' AND created_at < ?2").bind(now, now - 3 * HOUR), env.DB.prepare('DELETE FROM alarms WHERE created_at < ?').bind(now - 90 * DAY), env.DB.prepare('DELETE FROM views WHERE at < ?').bind(now - 365 * DAY),
+        env.DB.prepare('UPDATE incidents SET device = NULL WHERE created_at < ?').bind(now - 90 * DAY)));
   }
 };

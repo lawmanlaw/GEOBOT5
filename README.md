@@ -2,6 +2,14 @@
 
 Community crime map for Gaborone, by Neoterra.
 
+## Who uses it
+
+- **Anyone, free, no account:** hotspot map, week, month and all time, trends, downloads, reports and unsafe spots.
+- **Legae, P25 a month:** a panic alarm for one home, answered by a private security firm.
+- **Tsela, P50 a month:** the home alarm, plus an alarm that follows you anywhere in Gaborone.
+- **Security firms:** added by an admin, staff join with a one-time link. They see a member's details only while that member's alarm is open.
+- Police have no accounts here. The app only offers 999, 997 and 998 as numbers to call.
+
 ## How it fits together
 
 - `src/` is the web app (Preact, MapLibre, OpenStreetMap data from OpenFreeMap). Vercel builds and hosts it.
@@ -33,10 +41,15 @@ npm test         # API tests, needs the API running
 
 The email form appears in the app by itself once both are set.
 
+## Private details
+
+- Address, phone, photos and medical details are encrypted with `DATA_KEY`, a Worker secret. It is not in this repo or the database. If it is lost, members have to set up again.
+- Medical details open only for the officer who took the alarm, only while it is live, and never for tests or cancelled alarms. Members see who opened what.
+- Botswana's Data Protection Act, 2024 applies. Get a lawyer to check consent, storage outside Botswana and the impact assessment before taking real members.
+
 ## Good to know
 
-- Thusa! shares a live location with people the user picks. It does not contact police or any responder, and says so.
-- Payments are requests only. Prices live in the Worker. An admin marks a request as paid.
-- A report is hidden after three flags if flags outnumber confirmations, then waits on the review desk.
-- GBV records are encrypted on the phone with the user's PIN and never reach the server.
-- Passkeys belong to one web address. Choose the final domain before inviting many people, because moving means making new passkeys.
+- The home alarm sends the saved pin, so it works without GPS. The anywhere alarm needs GPS and refuses outside 20 km of central Gaborone (`COVER`).
+- Payments are arranged by hand. Prices live in the Worker. An admin switches a plan on for 31 days.
+- Notifications carry no private content. On iPhone they need GeoBots added to the home screen.
+- Passkeys belong to one web address, so choose the final domain before inviting many people.

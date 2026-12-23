@@ -24,7 +24,7 @@ const node = (cls, html, c) => { const e = document.createElement('div'); e.clas
 const circle = (a, m) => { const c = [], dy = m / 111195, dx = dy / Math.cos(a.lat * Math.PI / 180); for (let i = 0; i <= 96; i++) { const t = i / 48 * Math.PI; c.push([a.lng + dx * Math.cos(t), a.lat + dy * Math.sin(t)]); } return c; };
 const fc = features => ({ type: 'FeatureCollection', features });
 
-export function createMap(el, { style, onPick, onHold }) {
+export function createMap(el, { style, look = 'both', onPick, onHold }) {
   let items = [], area = null, me = null, pulses = [], ready = false, fell = false;
   const map = new GLMap({ container: el, style: STYLES[style].u, center: [25.912, -24.651], zoom: 12.4, minZoom: 4, maxZoom: 19, dragRotate: false, pitchWithRotate: false, touchPitch: false,
     attributionControl: { compact: true }, fadeDuration: 150, maxPitch: 0 });
@@ -48,9 +48,20 @@ export function createMap(el, { style, onPick, onHold }) {
     map.addLayer({ id: 'area-fill', type: 'fill', source: 'area', paint: { 'fill-color': '#5fb4f0', 'fill-opacity': .13 } });
     map.addLayer({ id: 'area-line', type: 'line', source: 'area', paint: { 'line-color': '#5fb4f0', 'line-width': 2.5 } });
     map.addLayer({ id: 'acc', type: 'fill', source: 'acc', paint: { 'fill-color': '#2b8fe0', 'fill-opacity': .16 } });
+    // Before the pins are close enough to read, the city shows as heat
+    map.addLayer({ id: 'heat', type: 'heatmap', source: 'inc', paint: {
+      'heatmap-weight': ['match', ['get', 'type'], ['robbery', 'assault'], 1, 'unsafe', .7, .6], 'heatmap-intensity': ['interpolate', ['linear'], ['zoom'], 9, .8, 14, 1.6],
+      'heatmap-radius': ['interpolate', ['exponential', 1.6], ['zoom'], 8, 16, 11, 38, 14, 80, 17, 180],
+      'heatmap-color': ['interpolate', ['linear'], ['heatmap-density'], 0, 'rgba(60,120,220,0)', .12, 'rgba(72,150,235,.45)', .35, 'rgba(142,108,240,.65)', .6, 'rgba(255,88,96,.8)', .85, 'rgba(255,160,64,.9)', 1, 'rgba(255,226,140,.95)'] } });
     map.addLayer({ id: 'glow', type: 'circle', source: 'inc', paint: { 'circle-color': colorOf, 'circle-blur': 1, 'circle-opacity': .62, 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 18, 13, 44, 17, 80] } });
     map.addLayer({ id: 'dot', type: 'circle', source: 'inc', paint: { 'circle-color': ['case', ['get', 'example'], '#fff', colorOf], 'circle-stroke-color': ['case', ['get', 'example'], colorOf, '#fff'], 'circle-stroke-width': 3, 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 4, 13, 7, 17, 10] } });
-    ready = true;
+    ready = true; setLook(look);
+  }
+  const zoomed = (a, b) => ['interpolate', ['linear'], ['zoom'], 11.6, a, 13.2, b];
+  function setLook(v) {
+    look = v; if (!ready) return; const P = (l, k, x) => map.setPaintProperty(l, k, x), pins = v === 'pins' ? 1 : v === 'heat' ? 0 : zoomed(.0, 1);
+    P('heat', 'heatmap-opacity', v === 'heat' ? .9 : v === 'pins' ? 0 : zoomed(.9, .18)); P('glow', 'circle-opacity', v === 'both' ? zoomed(0, .5) : pins * .62);
+    P('dot', 'circle-opacity', pins); P('dot', 'circle-stroke-opacity', pins); el.classList.toggle('noheat', v === 'heat');
   }
   const put = k => ready && map.getSource(k)?.setData(data[k]());
   map.on('style.load', layers);
@@ -58,7 +69,7 @@ export function createMap(el, { style, onPick, onHold }) {
 
   const at = p => map.queryRenderedFeatures([[p.x - 16, p.y - 16], [p.x + 16, p.y + 16]], { layers: ['dot'] })
     .map(f => ({ f, d: map.project(f.geometry.coordinates).dist(p) })).sort((a, b) => a.d - b.d)[0]?.f;
-  map.on('click', e => { if (!ready) return; const f = at(e.point); onPick(f ? f.properties.id : null); });
+  map.on('click', e => { if (!ready) return; const f = look !== 'heat' && (look === 'pins' || map.getZoom() > 12.2) && at(e.point); onPick(f ? f.properties.id : null); });
   map.on('mousemove', e => { if (ready) map.getCanvas().style.cursor = at(e.point) ? 'pointer' : ''; });
   // Press and hold to report on that exact spot
   let t; const drop = () => clearTimeout(t);
@@ -81,6 +92,8 @@ export function createMap(el, { style, onPick, onHold }) {
       if (!meMark) meMark = new Marker({ element: node('me' + (sos ? ' sos' : ''), '<i></i><b></b>'), anchor: 'center' }).setLngLat([v.lng, v.lat]).addTo(map); else meMark.setLngLat([v.lng, v.lat]);
     },
     setStyle(k) { current = k; ready = false; fell = false; map.setStyle(STYLES[k].u, { diff: false }); },
+    setLook,
+    mark(v, cls, html) { v.old?.remove(); if (v.at) v.old = new Marker({ element: node(cls, html || '<i></i><b></b>'), anchor: 'center' }).setLngLat([v.at.lng, v.at.lat]).addTo(map); return v; },
     // Reads the coordinate under the aim marker itself, so the pin cannot land beside it.
     aim() { const a = document.getElementById('aim').getBoundingClientRect(), b = map.getContainer().getBoundingClientRect(); const p = map.unproject([a.left - b.left, a.top - b.top]); return { lat: p.lat, lng: p.lng }; },
     aimAt(p, zoom) { const a = document.getElementById('aim')?.getBoundingClientRect(); if (!a) return; map.easeTo({ center: [p.lng, p.lat], zoom, padding: { left: 0, right: 0, top: 0, bottom: 0 }, offset: [a.left - innerWidth / 2, a.top - innerHeight / 2], duration: 800 }); }

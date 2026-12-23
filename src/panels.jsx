@@ -1,87 +1,74 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, createPasskey, usePasskey, passkeysWork } from './api.js';
 import { openVault, addRecord } from './vault.js';
-import { TYPES, SERVICES, HELP, PLANS, METHODS, HOUR, ago, far, store } from './data.js';
+import { TYPES, SERVICES, REASONS, HELP, PLANS, HOUR, DAY, ago, far, store, nameOf, nearest, trend, download } from './data.js';
 import { STYLES } from './map.js';
-import { Icon, Slider, Btn, Row, Skeleton, Err, useJob } from './ui.jsx';
+import { Icon, Slider, Btn, Row, Skeleton, Err, Slide, useJob } from './ui.jsx';
 
-const FEEDS = [{ k: 'feed', l: 'Latest' }, { k: 'trends', l: 'Trends' }, { k: 'notices', l: 'Notices' }];
+const FEEDS = [{ k: 'feed', l: 'Latest' }, { k: 'trends', l: 'Trends' }, { k: 'export', l: 'Download' }];
 export const FeedTabs = ({ g, at }) => <Slider label="Feed" cls="tabs" options={FEEDS} value={at} onChange={g.go} />;
-const Report1 = ({ g, i }) => <Row i={TYPES[i.type].i} c={TYPES[i.type].c} title={TYPES[i.type].l} sub={i.example ? 'Example. ' + i.note : i.note || (i.confirms ? i.confirms + ' confirmed' : 'No details given')} end={g.from ? far(g.dist(i)) : ago(i.time)} onClick={() => g.show(i)} />;
+const Report1 = ({ g, i }) => <Row i={TYPES[i.type].i} c={TYPES[i.type].c} title={nameOf(i)} sub={i.example ? 'Example. ' + i.note : i.note || (i.confirms ? i.confirms + ' confirmed' : 'No details given')} end={g.from ? far(g.dist(i)) : ago(i.time)} onClick={() => g.show(i)} />;
 
 export function Feed({ g }) {
   return <><FeedTabs g={g} at="feed" />
     {g.items === null && !g.offline ? <Skeleton /> : g.shown.length ? <div class="rows">{g.shown.slice(0, 80).map(i => <Report1 key={i.id} g={g} i={i} />)}</div>
       : <><p class="big">{g.offline ? 'Reports could not load.' : g.area ? 'Nothing reported in your area.' : 'Nothing reported in this time.'}</p>
-        <p class="soft">{g.offline ? g.offline : 'If you see something, pin it. It takes about ten seconds.'}</p>
+        <p class="soft">{g.offline ? g.offline : 'If you see something, pin it. You do not need an account.'}</p>
         <div class="pair">{g.offline ? <Btn cls="main" onClick={g.reload}>Try again</Btn> : <Btn cls="main" onClick={() => g.go('report')}>Report an incident</Btn>}
           {!g.examples && <Btn onClick={() => g.setExamples(true)}>Show examples</Btn>}</div></>}
     {g.examples && <button class="link" onClick={() => g.setExamples(false)}>Hide the examples</button>}</>;
 }
 
+export const Trend = ({ d, big }) => d == null ? null : <span class={'trend ' + (d > 0 ? 'upx' : d < 0 ? 'downx' : '') + (big ? ' bigt' : '')}><Icon n={d > 0 ? 'up' : d < 0 ? 'down' : 'flat'} />{d > 0 ? 'Up ' + d : d < 0 ? 'Down ' + -d : 'No change'}</span>;
+export const span = d => d ? (d === 7 ? 'this week' : 'this month') : 'so far';
 export function Trends({ g }) {
-  const d = g.shown, hours = Array(24).fill(0); d.forEach(i => hours[new Date(i.time).getHours()]++);
-  const top = Math.max(1, ...hours), kinds = Object.keys(TYPES).map(k => [k, d.filter(i => i.type === k).length]).sort((a, b) => b[1] - a[1]), max = Math.max(1, kinds[0][1]);
+  const all = g.scoped, d = g.shown.filter(i => i.type !== 'unsafe'), T = trend(all, g.days), hours = Array(24).fill(0); d.forEach(i => hours[new Date(i.time).getHours()]++);
+  const top = Math.max(1, ...hours), kinds = Object.keys(TYPES).filter(k => k !== 'unsafe').map(k => [k, d.filter(i => i.type === k).length]).sort((a, b) => b[1] - a[1]), max = Math.max(1, kinds[0][1]);
   const dark = h => h >= 19 || h < 6, night = d.filter(i => dark(new Date(i.time).getHours())).length;
+  const weeks = Array(12).fill(0); all.forEach(i => { const w = Math.floor((Date.now() - i.time) / (7 * DAY)); if (i.type !== 'unsafe' && w < 12) weeks[11 - w]++; }); const wm = Math.max(1, ...weeks);
+  const areas = Object.entries(d.reduce((o, i) => { const n = nearest(i); (o[n] ||= []).push(i); return o; }, {})).sort((a, b) => b[1].length - a[1].length).slice(0, 5);
   return <><FeedTabs g={g} at="trends" />
-    {!d.length ? <p class="big">No reports to chart yet.</p> : <>
-      <p class="big">{d.length} {d.length === 1 ? 'report' : 'reports'}, {night || 'none'} of them after dark.</p>
-      <div class="hours" role="img" aria-label={'Reports by hour of day. Busiest hour ' + hours.indexOf(top) + ':00'}>{hours.map((n, h) => <i class={dark(h) ? 'dark' : ''} style={{ height: n / top * 100 + '%' }} title={h + ':00, ' + n} />)}</div>
-      <div class="axis"><span>Midnight</span><span>Noon</span><span>11 pm</span></div>
-      <h3>By type</h3>{kinds.map(([k, n]) => <div class={'bar ' + TYPES[k].c}><span>{TYPES[k].l}</span><i style={{ width: n / max * 100 + '%' }} /><b>{n}</b></div>)}
-      {g.examples && <p class="soft">These figures are from the examples, not real reports.</p>}</>}</>;
+    {!all.length ? <><p class="big">No reports to chart yet.</p>{!g.examples && <Btn onClick={() => g.setExamples(true)}>Show examples</Btn>}</> : <>
+      <div class="head"><p class="num">{T.n}<small>{T.n === 1 ? 'incident' : 'incidents'} {span(g.days)}</small></p><Trend d={T.d} big /></div>
+      <h3>Last 12 weeks</h3><div class="hours wk" role="img" aria-label={'Incidents a week, oldest first: ' + weeks.join(', ')}>{weeks.map((n, i) => <i class={i === 11 ? 'now' : ''} style={{ height: n / wm * 100 + '%' }} />)}</div><div class="axis"><span>12 weeks ago</span><span>This week</span></div>
+      {areas.length > 0 && <><h3>Where</h3><div class="rows">{areas.map(([n, l]) => <Row i="logo" title={n} sub={l.length + (l.length === 1 ? ' incident' : ' incidents')} onClick={() => g.fly(l[0])}>{n}</Row>)}</div></>}
+      <h3>What</h3>{kinds.filter(k => k[1]).map(([k, n]) => <div class={'bar ' + TYPES[k].c}><span>{TYPES[k].l}</span><i style={{ width: n / max * 100 + '%' }} /><b>{n}</b></div>)}
+      <h3>Time of day</h3><p class="soft">{night || 'None'} of {d.length} happened after dark.</p><div class="hours" role="img" aria-label={'Busiest hour ' + hours.indexOf(top) + ':00'}>{hours.map((n, h) => <i class={dark(h) ? 'dark' : ''} style={{ height: n / top * 100 + '%' }} />)}</div><div class="axis"><span>Midnight</span><span>Noon</span><span>11 pm</span></div>
+      <p class="soft">{g.examples ? 'These figures include the examples.' : 'More reports can also mean more people using GeoBots, not more crime.'}</p></>}</>;
 }
-
-export function Notices({ g }) {
-  const [list, set] = useState(null), [err, setErr] = useState('');
-  useEffect(() => { api('GET', '/notices').then(r => set(r.notices), e => setErr(e.message)); }, []);
-  return <><FeedTabs g={g} at="notices" />{err ? <Err>{err}</Err> : !list ? <Skeleton /> : list.length ? list.map(n => <article class="tip"><b>{n.kind === 'missing' ? 'Missing: ' : 'Wanted: '}{n.title}</b><p>{n.body}</p><p class="soft">{n.source}, {ago(n.time)}</p></article>)
-    : <><p class="big">No missing or wanted notices.</p><p class="soft">Only notices with an official source are published here.</p></>}</>;
+export function Export({ g }) {
+  const n = g.shown.length;
+  return <><FeedTabs g={g} at="export" /><p class="big">{n ? `${n} ${n === 1 ? 'point' : 'points'} ready to download.` : 'Nothing to download yet.'}</p><p>You get exactly what the map shows now: your time range, filters and area.</p>
+    <Btn cls="main" i="save" disabled={!n} onClick={() => { download(g.shown, 'csv'); g.toast('Spreadsheet downloaded'); }}>Download for Excel</Btn><Btn i="layers" disabled={!n} onClick={() => { download(g.shown, 'geojson'); g.toast('Map file downloaded'); }}>Download for GIS</Btn>
+    <p class="soft">Free for personal use. Locations are rounded to about 100 metres to protect the people involved. These are community reports, not police records.</p></>;
 }
 
 export function Detail({ g, id }) {
   const i = g.all.find(x => x.id === id), job = useJob(), [voted, vote] = useState('');
   if (!i) return g.items === null ? <Skeleton /> : <p class="big">This report is no longer on the map.</p>;
   const send = kind => g.user ? job.run(async () => { const r = await api('POST', `/incidents/${i.id}/vote`, { kind }); vote(kind); g.reload(); g.toast(kind === 'flag' ? 'Flagged for review' : r.confirms + ' confirmed') }) : g.needSignIn('Sign in to confirm or flag reports.');
-  return <><p class="big">{i.note || 'No details were given.'}</p>
+  return <><p class="big">{i.note || (i.reason ? REASONS[i.reason].l + '.' : 'No details were given.')}</p>
     <p class="soft">{new Date(i.time).toLocaleString('en-GB', { weekday: 'long', hour: '2-digit', minute: '2-digit' })}, {ago(i.time)}{g.from && ', ' + far(g.dist(i)) + ' from you'}</p>
-    {i.example ? <p class="tip">This is an example, not a real report.</p> : i.mine ? <>{i.hidden && <p class="tip">Neighbours flagged this, so only you can see it until it is reviewed.</p>}<Btn cls="danger" i="trash" busy={job.busy} onClick={() => job.run(async () => { await api('DELETE', '/incidents/' + i.id); g.toast('Report removed'); g.reload(); g.go('feed'); })}>Remove my report</Btn></>
+    {!i.example && i.guest && !i.confirms && <p class="soft">Sent by a guest and not confirmed yet.</p>}{i.example ? <p class="tip">This is an example, not a real report.</p> : i.mine ? <>{i.hidden && <p class="tip">Neighbours flagged this, so only you can see it until it is reviewed.</p>}<Btn cls="danger" i="trash" busy={job.busy} onClick={() => job.run(async () => { await api('DELETE', '/incidents/' + i.id); g.toast('Report removed'); g.reload(); g.go('feed'); })}>Remove my report</Btn></>
       : <><p>{i.confirms ? i.confirms + (i.confirms === 1 ? ' neighbour has' : ' neighbours have') + ' confirmed this.' : 'Nobody has confirmed this yet.'}</p>
         <div class="pair"><Btn i="check" cls="main" busy={job.busy} disabled={!!voted} onClick={() => send('confirm')}>{voted === 'confirm' ? 'Confirmed' : 'I saw this too'}</Btn><Btn i="flag" busy={job.busy} disabled={!!voted} onClick={() => send('flag')}>{voted === 'flag' ? 'Flagged' : 'Flag as false'}</Btn></div></>}
     <Err>{job.err}</Err></>;
 }
 
 export function ReportForm({ g }) {
-  const d = g.draft, job = useJob(), up = v => g.setDraft({ ...d, ...v });
+  const d = g.draft, job = useJob(), up = v => g.setDraft({ ...d, ...v }), unsafe = d?.unsafe, today = new Date().toISOString().slice(0, 10);
   if (!d) return null;
-  const post = () => { if (!d.type) return job.setErr('Choose what happened first.');
-    if (!g.user) return g.needSignIn('Sign in to post. Your report is saved until you do.');
-    job.run(async () => { const { incident } = await api('POST', '/incidents', { type: d.type, note: d.note || '', lat: d.lat, lng: d.lng, time: Date.now() - (d.back || 0) * HOUR }); g.setDraft(null); g.posted(incident); }); };
-  return <><div class="types">{Object.entries(TYPES).map(([k, t]) => <button class={'type press ' + t.c} aria-pressed={d.type === k} onClick={() => up({ type: k })}><span class="kind"><Icon n={t.i} /></span>{t.l}</button>)}</div>
-    <label>When<select value={d.back || 0} onChange={e => up({ back: +e.target.value })}><option value="0">Just now</option><option value="1">An hour ago</option><option value="4">A few hours ago</option><option value="12">Half a day ago</option><option value="24">Yesterday</option><option value="72">Three days ago</option></select></label>
-    <label>What did you see?<textarea maxlength="240" value={d.note || ''} onInput={e => up({ note: e.target.value })} placeholder="Leave out names and number plates" /></label>
-    <Err>{job.err}</Err><Btn cls="main" busy={job.busy} onClick={post}>{job.busy ? 'Posting' : 'Post report'}</Btn>
-    <button class="link" onClick={g.replace}>Move the pin</button></>;
-}
-
-const intl = p => { const n = p.replace(/\D/g, ''); return n.length === 8 ? '267' + n : n; };
-export function Thusa({ g }) {
-  const [svc, setSvc] = useState('police'), job = useJob(), t = useRef(), [on, setOn] = useState(false), a = g.alert, S = SERVICES[a?.service || svc];
-  const down = e => { if (e.type === 'keydown' && (e.repeat || ![' ', 'Enter'].includes(e.key))) return; if (job.busy) return; setOn(true); clearTimeout(t.current); t.current = setTimeout(() => { setOn(false); navigator.vibrate?.([30, 60, 30]); job.run(() => g.startAlert(svc)); }, 1500); };
-  const up = () => { clearTimeout(t.current); setOn(false); };
-  useEffect(() => up, []);
-  if (a) { const text = encodeURIComponent('I need help. ' + (a.link ? 'Follow my live location: ' + a.link : 'I am here: ' + a.spot)); const people = g.user?.contacts || [];
-    return <><a class="btn press main" href={'tel:' + S.n}><Icon n="phone" />Call {S.l.toLowerCase()} on {S.n}</a>
-      <p><b>GeoBots has not called anyone for you.</b> Make the call, then send your location to people you trust.</p>
-      {people.length > 0 && <div class="rows">{people.map(p => <div class="row"><span class="kind"><Icon n="user" /></span><span class="grow"><b>{p.name}</b><small>{p.phone}</small></span>
-        <a class="round press" href={'sms:' + p.phone + '?&body=' + text} aria-label={'Text ' + p.name}><Icon n="send" /></a><a class="round press" target="_blank" rel="noopener noreferrer" href={`https://wa.me/${intl(p.phone)}?text=${text}`} aria-label={'WhatsApp ' + p.name}><Icon n="chat" /></a></div>)}</div>}
-      <a class="btn press" target="_blank" rel="noopener noreferrer" href={'https://wa.me/?text=' + text}><Icon n="chat" />Choose someone on WhatsApp</a>
-      <p class="soft">{a.link ? 'Your location updates while GeoBots stays open on the screen.' : 'This shares where you are now. Sign in to share a live location.'}</p>
-      <Btn busy={job.busy} i="check" onClick={() => job.run(g.endAlert)}>I am safe</Btn><Err>{job.err}</Err></>; }
-  return <><div class="types">{Object.entries(SERVICES).map(([k, s]) => <button class="type press" aria-pressed={svc === k} onClick={() => setSvc(k)}><span class="kind"><Icon n={s.i} /></span>{s.l}</button>)}</div>
-    <button class={'hold' + (on ? ' on' : '')} onPointerDown={down} onPointerUp={up} onPointerLeave={up} onPointerCancel={up} onKeyDown={down} onKeyUp={up} onContextMenu={e => e.preventDefault()} aria-label="Hold for two seconds to share your location"><svg viewBox="0 0 200 200"><circle cx="100" cy="100" r="96" pathLength="1" /></svg>{job.busy ? 'Finding you' : 'Hold'}</button>
-    <p style={{ textAlign: 'center' }}>Hold to share your location with people you trust, then call for help in one tap.</p><Err>{job.err}</Err>
-    <a class="btn press" href={'tel:' + SERVICES[svc].n}><Icon n="phone" />Call {SERVICES[svc].l.toLowerCase()} on {SERVICES[svc].n} now</a></>;
+  const post = () => { if (unsafe ? !d.reason : !d.type) return job.setErr(unsafe ? 'Choose why it feels unsafe.' : 'Choose what happened first.'); if (d.back === 'date' && !d.date) return job.setErr('Pick the date it happened.');
+    const time = d.back === 'date' ? new Date(d.date + 'T' + (d.hour || '12:00')).getTime() : Date.now() - (d.back || 0) * HOUR;
+    job.run(async () => { const { incidents } = await api('POST', '/incidents', unsafe ? { type: 'unsafe', reason: d.reason, note: d.note || '', points: d.points } : { type: d.type, note: d.note || '', lat: d.lat, lng: d.lng, time }); g.posted(incidents); }); };
+  const opts = unsafe ? REASONS : Object.fromEntries(Object.entries(TYPES).filter(([k]) => k !== 'unsafe')), key = unsafe ? 'reason' : 'type';
+  return <>{unsafe && <p>{d.points.length === 1 ? 'One spot marked.' : d.points.length + ' spots marked.'} Why does it feel unsafe?</p>}
+    <div class={'types' + (unsafe ? ' two' : '')}>{Object.entries(opts).map(([k, t]) => <button class={'type press ' + (t.c || 'violet')} aria-pressed={d[key] === k} onClick={() => { job.setErr(''); up({ [key]: k }); }}><span class="kind"><Icon n={t.i} /></span>{t.l}</button>)}</div>
+    {!unsafe && <label>When<select value={d.back || 0} onChange={e => up({ back: e.target.value === 'date' ? 'date' : +e.target.value })}><option value="0">Just now</option><option value="1">An hour ago</option><option value="4">A few hours ago</option><option value="24">Yesterday</option><option value="date">Pick a date</option></select></label>}
+    {d.back === 'date' && !unsafe && <div class="pair"><label class="f1">Date<input type="date" max={today} min={new Date(Date.now() - 360 * DAY).toISOString().slice(0, 10)} value={d.date} onChange={e => up({ date: e.target.value })} /></label><label class="f1">Time<input type="time" value={d.hour || '12:00'} onChange={e => up({ hour: e.target.value })} /></label></div>}
+    <label>{unsafe ? 'Anything else (optional)' : 'What did you see? (optional)'}<textarea maxlength="240" value={d.note || ''} onInput={e => up({ note: e.target.value })} placeholder="Leave out names and number plates" /></label>
+    <Err>{job.err}</Err><Btn cls="main" busy={job.busy} onClick={post}>{job.busy ? 'Posting' : unsafe ? 'Post to the map' : 'Post report'}</Btn>
+    <p class="soft">{g.user ? 'Neighbours never see your name.' : 'You are posting as a guest. No name, no account.'} In danger now? <a href="tel:999">Call 999</a>.</p></>;
 }
 
 export function SignIn({ g }) {
@@ -103,22 +90,22 @@ export function SignIn({ g }) {
 
 export function You({ g }) {
   const u = g.user, job = useJob(), [n, setN] = useState(''), [p, setP] = useState(''), [sure, setSure] = useState(false), mine = g.all.filter(i => i.mine), quiet = store.get('quiet');
-  const support = <Row i={quiet ? 'list' : 'heart'} title={quiet ? 'Notes' : 'GBV support'} sub={quiet ? null : 'Helplines and private records'} onClick={() => g.go('support')} />;
-  if (!u) return <><p class="big">Sign in to report, confirm what neighbours saw, and keep trusted contacts.</p><Btn cls="main" onClick={() => g.needSignIn('')}>Sign in or join</Btn><div class="rows">{support}<Row i="card" title="Plans" sub="See what each plan covers" onClick={() => g.go('plans')} /></div></>;
-  return <><p class="big">{u.name}</p>
-    <div class="rows">{support}<Row i="shield" title="My area" sub={g.area ? g.area.km + ' km around your spot' : 'Only show what is close to you'} onClick={() => g.go('area')} /><Row i="card" title="Plans" sub={'You are on ' + PLANS[u.plan].l} onClick={() => g.go('plans')} />{u.admin && <Row i="flag" title="Review desk" sub="Flags, plan requests and notices" onClick={() => g.go('admin')} />}</div>
-    <h3>Trusted contacts</h3><p class="soft">Thusa! offers to send them your live location.</p>
+  const common = <><Row i={quiet ? 'list' : 'heart'} title={quiet ? 'Notes' : 'GBV support'} sub={quiet ? null : 'Helplines and private records'} onClick={() => g.go('support')} /><Row i="shield" title="My area" sub={g.area ? g.area.km + ' km around your spot' : 'Only show what is close to you'} onClick={() => g.go('area')} /><Row i="lock" title="Privacy" sub="What we keep, and what we do not" onClick={() => g.go('privacy')} />{g.canInstall && <Row i="save" title="Add to your home screen" sub="Opens full screen, like any app" onClick={g.install} />}</>;
+  const own = mine.length > 0 && <><h3>My reports</h3><div class="rows">{mine.slice(0, 20).map(i => <Report1 key={i.id} g={g} i={i} />)}</div></>;
+  if (!u) return <><p class="big">You can use the whole map without an account.</p><p>Join to confirm what neighbours saw, keep trusted contacts, or add a home alarm.</p><Btn cls="main" i="finger" onClick={() => g.needSignIn('')}>Sign in or join</Btn><div class="rows">{common}</div>{own}</>;
+  return <><p class="big">{u.name}{u.firm && ', ' + u.firm.name}</p>
+    <div class="rows">{!u.firm && <Row i="home" title="My alarm" sub={u.plan === 'motse' ? 'Get private security to your gate' : PLANS[u.plan].l + ' is active'} onClick={() => g.go(u.home || u.plan !== 'motse' ? 'setup' : 'plans')} />}{u.admin && <Row i="building" title="Review desk" sub="Firms, plan requests and flagged reports" onClick={() => g.go('admin')} />}{common}</div>
+    {!u.firm && <><h3>Trusted contacts</h3><p class="soft">People you can send your live location to, free.</p>
     <div class="rows">{u.contacts.map(c => <div class="row"><span class="kind"><Icon n="user" /></span><span class="grow"><b>{c.name}</b><small>{c.phone}</small></span><button class="round press" aria-label={'Remove ' + c.name} onClick={() => job.run(async () => { await api('DELETE', '/contacts/' + c.id); g.setUser({ ...u, contacts: u.contacts.filter(x => x.id !== c.id) }); })}><Icon n="trash" /></button></div>)}</div>
-    {u.contacts.length < 5 && <form class="pair" onSubmit={e => { e.preventDefault(); job.run(async () => { const r = await api('POST', '/contacts', { name: n, phone: p }); g.setUser({ ...u, contacts: [...u.contacts, r.contact] }); setN(''); setP(''); }); }}><label style={{ flex: '1 1 120px' }}>Name<input value={n} maxlength="40" onInput={e => setN(e.target.value)} /></label><label style={{ flex: '1 1 120px' }}>Phone<input type="tel" value={p} maxlength="20" onInput={e => setP(e.target.value)} /></label><Btn type="submit" busy={job.busy} cls="" style={{ flexBasis: '100%' }}>Add contact</Btn></form>}
-    <Err>{job.err}</Err>
-    {mine.length > 0 && <><h3>My reports</h3><div class="rows">{mine.map(i => <Report1 key={i.id} g={g} i={i} />)}</div></>}
-    <h3>Account</h3><Btn i="out" onClick={() => job.run(async () => { await api('POST', '/auth/out', {}); g.setUser(null); g.reload(); g.toast('Signed out'); })}>Sign out</Btn>
-    {sure ? <><p>This deletes your account, reports, contacts and alerts for good.</p><div class="pair"><Btn cls="danger" busy={job.busy} onClick={() => job.run(async () => { await api('DELETE', '/me'); g.setUser(null); g.reload(); g.toast('Account deleted'); })}>Delete everything</Btn><Btn onClick={() => setSure(false)}>Keep my account</Btn></div></> : <Btn cls="danger" i="trash" onClick={() => setSure(true)}>Delete my account</Btn>}</>;
+    {u.contacts.length < 5 && <form class="pair" onSubmit={e => { e.preventDefault(); job.run(async () => { const r = await api('POST', '/contacts', { name: n, phone: p }); g.setUser({ ...u, contacts: [...u.contacts, r.contact] }); setN(''); setP(''); }); }}><label class="f1">Name<input value={n} maxlength="40" onInput={e => setN(e.target.value)} /></label><label class="f1">Phone<input type="tel" value={p} maxlength="20" onInput={e => setP(e.target.value)} /></label><Btn type="submit" busy={job.busy} cls="full">Add contact</Btn></form>}</>}
+    <Err>{job.err}</Err>{own}
+    <h3>Account</h3><Btn i="out" onClick={() => job.run(async () => { await api('POST', '/auth/out', {}); g.setUser(null); g.reload(); g.go('map'); g.toast('Signed out'); })}>Sign out</Btn>
+    {sure ? <><p>This deletes your account, reports, contacts, alarm details and photos for good.</p><div class="pair"><Btn cls="danger" busy={job.busy} onClick={() => job.run(async () => { await api('DELETE', '/me'); g.setUser(null); g.reload(); g.go('map'); g.toast('Account deleted'); })}>Delete my account</Btn><Btn onClick={() => setSure(false)}>Keep it</Btn></div></> : <Btn cls="danger" i="trash" onClick={() => setSure(true)}>Delete my account</Btn>}</>;
 }
 
 export function MapStyle({ g }) {
   return <><Slider label="Map style" cls="tabs" options={Object.entries(STYLES).map(([k, s]) => ({ k, l: s.l }))} value={g.style} onChange={g.setStyle} />
-    <h3>Show on the map</h3><div class="types">{Object.entries(TYPES).map(([k, t]) => <button class={'type press ' + t.c + (g.hidden[k] ? ' off' : '')} aria-pressed={!g.hidden[k]} onClick={() => g.setHidden({ ...g.hidden, [k]: !g.hidden[k] })}><span class="kind"><Icon n={t.i} /></span>{t.l}</button>)}</div></>;
+    <Slider label="Show as" cls="tabs" options={[{ k: 'both', l: 'Auto' }, { k: 'heat', l: 'Hotspots' }, { k: 'pins', l: 'Pins' }]} value={g.look} onChange={g.setLook} /><p class="soft">{g.look === 'both' ? 'Hotspots from far away, pins as you zoom in.' : g.look === 'heat' ? 'Shows where reports build up.' : 'Shows every single report.'}</p><h3>Show on the map</h3><div class="types">{Object.entries(TYPES).map(([k, t]) => <button class={'type press ' + t.c + (g.hidden[k] ? ' off' : '')} aria-pressed={!g.hidden[k]} onClick={() => g.setHidden({ ...g.hidden, [k]: !g.hidden[k] })}><span class="kind"><Icon n={t.i} /></span>{t.l}</button>)}</div></>;
 }
 
 export function Area({ g }) {
@@ -142,24 +129,3 @@ export function Support() {
     <Btn onClick={() => { store.set('quiet', !quiet); setQuiet(!quiet); }}>{quiet ? 'Show as GBV support in the menu' : 'Disguise as Notes in the menu'}</Btn></>;
 }
 
-export function Plans({ g }) {
-  const [plan, setPlan] = useState(null), [method, setMethod] = useState('orange'), job = useJob(), o = g.user?.order;
-  return <><p class="tip">Every feature is free while GeoBots sets up payments. Asking for a plan charges nothing.</p>
-    <div class="rows">{Object.entries(PLANS).map(([k, p]) => <Row i={k === 'motse' ? 'map' : k === 'tsela' ? 'shield' : 'siren'} title={p.l} sub={p.f} strong={p.p.split(' ')[0]} {...(k !== 'motse' && { onClick: () => setPlan(k) })} />)}</div>
-    {plan && <><h3>How would you pay for {PLANS[plan].l}?</h3><label><span class="vh">Payment method</span><select value={method} onChange={e => setMethod(e.target.value)}>{Object.entries(METHODS).map(([k, l]) => <option value={k}>{l}</option>)}</select></label>
-      <Btn cls="main" busy={job.busy} onClick={() => g.user ? job.run(async () => { const r = await api('POST', '/orders', { plan, method }); g.setUser({ ...g.user, order: r.order }); setPlan(null); }) : g.needSignIn('Sign in to ask for a plan.')}>Ask for {PLANS[plan].l}, {PLANS[plan].p}</Btn></>}
-    {o && !plan && <div class="tip"><b>{PLANS[o.plan].l} requested</b><p>Reference {o.ref}, P{(o.amount / 100).toFixed(2)} by {METHODS[o.method]}. Nothing has been charged.</p><button class="link" onClick={() => job.run(async () => { await api('DELETE', '/orders'); g.setUser({ ...g.user, order: null }); })}>Cancel the request</button></div>}<Err>{job.err}</Err></>;
-}
-
-export function Admin({ g }) {
-  const [d, set] = useState(null), [n, setN] = useState({ kind: 'missing', title: '', body: '', source: '' }), job = useJob(), load = () => api('GET', '/admin').then(set, e => job.setErr(e.message));
-  useEffect(() => { load(); }, []);
-  const act = (m, p, b) => job.run(async () => { await api(m, p, b); await load(); g.reload(); });
-  if (!d) return job.err ? <Err>{job.err}</Err> : <Skeleton />;
-  return <><p class="big">{d.totals.members} members, {d.totals.reports} live reports.</p><Err>{job.err}</Err>
-    <h3>Flagged reports</h3>{d.queue.length ? d.queue.map(i => <div class="tip"><b>{TYPES[i.type].l}, {i.flags} flags, {i.confirms} confirmed</b><p>{i.note || 'No details'}</p><div class="pair"><Btn onClick={() => act('POST', '/admin/incidents/' + i.id, { status: 'live' })}>Keep it</Btn><Btn cls="danger" onClick={() => act('POST', '/admin/incidents/' + i.id, { status: 'removed' })}>Take it down</Btn></div></div>) : <p class="soft">Nothing to review.</p>}
-    <h3>Plan requests</h3>{d.orders.length ? d.orders.map(o => <div class="tip"><b>{o.name}, {PLANS[o.plan].l}</b><p>{o.ref}, P{(o.amount / 100).toFixed(2)}, {METHODS[o.method]}</p><Btn onClick={() => act('POST', '/admin/orders/' + o.ref, {})}>Mark as paid</Btn></div>) : <p class="soft">No requests waiting.</p>}
-    <h3>Publish a notice</h3><label>Kind<select value={n.kind} onChange={e => setN({ ...n, kind: e.target.value })}><option value="missing">Missing person</option><option value="wanted">Wanted by police</option></select></label>
-    {[['title', 'Name or title', 80], ['body', 'Details', 600], ['source', 'Official source', 80]].map(([k, l, m]) => <label>{l}<input maxlength={m} value={n[k]} onInput={e => setN({ ...n, [k]: e.target.value })} /></label>)}
-    <Btn cls="main" busy={job.busy} onClick={() => act('POST', '/admin/notices', n)}>Publish notice</Btn></>;
-}

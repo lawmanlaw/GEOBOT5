@@ -6,8 +6,27 @@ import plus from 'lucide-static/icons/plus.svg?raw'; import minus from 'lucide-s
 import x from 'lucide-static/icons/x.svg?raw'; import back from 'lucide-static/icons/arrow-left.svg?raw'; import phone from 'lucide-static/icons/phone.svg?raw'; import chat from 'lucide-static/icons/message-circle.svg?raw';
 import ambulance from 'lucide-static/icons/ambulance.svg?raw'; import flame from 'lucide-static/icons/flame.svg?raw'; import finger from 'lucide-static/icons/fingerprint.svg?raw'; import heart from 'lucide-static/icons/heart-handshake.svg?raw';
 import cardIcon from 'lucide-static/icons/credit-card.svg?raw'; import out from 'lucide-static/icons/log-out.svg?raw'; import trash from 'lucide-static/icons/trash-2.svg?raw'; import check from 'lucide-static/icons/check.svg?raw'; import flag from 'lucide-static/icons/flag.svg?raw'; import mail from 'lucide-static/icons/mail.svg?raw'; import send from 'lucide-static/icons/send.svg?raw'; import clock from 'lucide-static/icons/clock.svg?raw';
+import i_spot from 'lucide-static/icons/map-pin-off.svg?raw';
+import i_dark from 'lucide-static/icons/lightbulb-off.svg?raw';
+import i_empty from 'lucide-static/icons/building-2.svg?raw';
+import i_drink from 'lucide-static/icons/beer.svg?raw';
+import i_home from 'lucide-static/icons/house.svg?raw';
+import i_route from 'lucide-static/icons/route.svg?raw';
+import i_camera from 'lucide-static/icons/camera.svg?raw';
+import i_lock from 'lucide-static/icons/lock.svg?raw';
+import i_pulse from 'lucide-static/icons/heart-pulse.svg?raw';
+import i_up from 'lucide-static/icons/trending-up.svg?raw';
+import i_down from 'lucide-static/icons/trending-down.svg?raw';
+import i_flat from 'lucide-static/icons/arrow-right.svg?raw';
+import i_save from 'lucide-static/icons/download.svg?raw';
+import i_right from 'lucide-static/icons/chevrons-right.svg?raw';
+import i_bell from 'lucide-static/icons/bell-ring.svg?raw';
+import i_building from 'lucide-static/icons/building.svg?raw';
+import i_users from 'lucide-static/icons/users.svg?raw';
+import i_share from 'lucide-static/icons/share-2.svg?raw';
+import i_info from 'lucide-static/icons/info.svg?raw';
 const logo = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M20 10c0 5-5.5 10.2-7.4 11.8a1 1 0 0 1-1.2 0C9.5 20.2 4 15 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3.1" fill="currentColor" stroke="none"/></svg>';
-const I = { mask, fist, door, car, bag, eye, map, list, siren, user, plus, minus, layers, locate, shield, x, back, phone, chat, ambulance, flame, finger, heart, card: cardIcon, out, trash, check, flag, mail, send, clock, logo };
+const I = { mask, fist, door, car, bag, eye, map, list, siren, user, plus, minus, layers, locate, shield, x, back, phone, chat, ambulance, flame, finger, heart, card: cardIcon, out, trash, check, flag, mail, send, clock, logo, spot: i_spot, dark: i_dark, empty: i_empty, drink: i_drink, home: i_home, route: i_route, camera: i_camera, lock: i_lock, pulse: i_pulse, up: i_up, down: i_down, flat: i_flat, save: i_save, right: i_right, bell: i_bell, building: i_building, users: i_users, share: i_share, info: i_info };
 for (const k in I) I[k] = I[k].replace(/<!--.*?-->/s, '');
 // The strings above are build-time files, never user input.
 export const Icon = ({ n, cls = '' }) => <span class={'icon ' + cls} aria-hidden="true" dangerouslySetInnerHTML={{ __html: I[n] }} />;
@@ -55,4 +74,33 @@ export function Panel({ title, open, tall, onBack, onClose, children, id }) {
       <button class="round press" onClick={onClose} aria-label="Close"><Icon n="x" /></button></header>
     <div class="body" ref={body} key={id}>{children}</div>
   </section>;
+}
+
+/* Slide all the way to act. A tap or a pocket press does nothing. Keyboard: hold Enter. */
+export function Slide({ label, onDone, busy, cls = '', icon = 'right' }) {
+  const box = useRef(), knob = useRef(), d = useRef(null), t = useRef(), max = () => box.current.offsetWidth - knob.current.offsetWidth - 12;
+  const set = x => { knob.current.style.transform = `translateX(${x}px)`; box.current.style.setProperty('--p', x / Math.max(1, max())); };
+  const back = () => { d.current = null; box.current?.classList.remove('held'); if (box.current) set(0); };
+  const fire = () => { navigator.vibrate?.([40, 60, 40]); onDone(); setTimeout(back, 300); };
+  return <div class={'slide ' + cls + (busy ? ' busy' : '')} ref={box} aria-busy={busy}>
+    <span class="slide-l" aria-hidden="true">{busy ? 'Sending' : label}</span>
+    <button type="button" ref={knob} class="knob" disabled={busy} aria-label={label + '. Slide right, or hold Enter for one second'}
+      onPointerDown={e => { d.current = e.clientX; knob.current.setPointerCapture(e.pointerId); box.current.classList.add('held'); }}
+      onPointerMove={e => { if (d.current != null) set(Math.min(max(), Math.max(0, e.clientX - d.current))); }}
+      onPointerUp={e => { if (d.current == null) return; const x = e.clientX - d.current; d.current = null; box.current.classList.remove('held'); if (x >= max() * .88) { set(max()); fire(); } else back(); }}
+      onPointerCancel={back} onContextMenu={e => e.preventDefault()}
+      onKeyDown={e => { if (e.key === 'Enter' && !e.repeat) { set(max()); t.current = setTimeout(fire, 1000); } }} onKeyUp={() => { clearTimeout(t.current); if (d.current == null) set(0); }}><Icon n={icon} /></button></div>;
+}
+/* Shrinks the photo on the phone and strips hidden data such as where it was taken */
+export async function shrink(file) {
+  let img; try { img = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch { throw new Error('That photo could not be opened. Try taking a new one.'); }
+  for (let side = 1100, q = .8; ; side *= .85, q -= .04) {
+    const k = Math.min(1, side / Math.max(img.width, img.height)), c = document.createElement('canvas'); c.width = img.width * k; c.height = img.height * k; c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const url = c.toDataURL('image/jpeg', Math.max(.5, q)); if (url.length < 280000) return url;
+  }
+}
+export function Photo({ label, hint, has, src, onPick, face }) {
+  const job = useJob(), [url, set] = useState(null);
+  return <div class={'photo' + (face ? ' face' : '')}><label class="press">{(url || has) ? <img src={url || src} alt="" /> : <span class="photo-e"><Icon n="camera" /></span>}<span><b>{label}</b><small>{job.busy ? 'Saving' : (url || has) ? 'Tap to change' : hint}</small></span>
+    <input class="vh" type="file" accept="image/*" capture={face ? 'user' : 'environment'} onChange={e => { const f = e.target.files[0]; e.target.value = ''; if (f) job.run(async () => { const u = await shrink(f); await onPick(u.split(',')[1]); set(u); }); }} /></label><Err>{job.err}</Err></div>;
 }
