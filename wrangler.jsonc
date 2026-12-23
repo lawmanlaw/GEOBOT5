@@ -1,0 +1,14 @@
+{
+  "name": "geobots-api",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-01",
+  "observability": { "enabled": true },
+  "triggers": { "crons": ["17 1 * * *"] },
+  "vars": {
+    "ORIGINS": "https://geobot5.vercel.app",
+    "PREVIEW_ORIGIN": "^https://geobot5-[a-z0-9-]+-lawrencejane520-1730s-projects\\.vercel\\.app$",
+    "MAIL_FROM": ""
+  },
+  // Secret, set with: npx wrangler secret put RESEND_API_KEY
+  "d1_databases": [{ "binding": "DB", "database_name": "geobots", "database_id": "2526766b-76e2-47be-95be-ac86a1fda8ed" }]
+}

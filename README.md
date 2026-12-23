@@ -1,43 +1,42 @@
 # GeoBots
 
-Community crime mapping for Gaborone, Botswana.
+Community crime map for Gaborone, by Neoterra.
 
-A single-page web app: `index.html` has no build step and no dependencies to install. Open it in a browser, or host the folder on any static host.
+## How it fits together
 
-## What it does
+- `src/` is the web app (Preact, MapLibre, OpenStreetMap data from OpenFreeMap). Vercel builds and hosts it.
+- `worker/index.js` is the API. It runs on Cloudflare Workers with a D1 database.
+- The app calls `/api/...` on its own address and Vercel passes that to the Worker, so the session cookie stays first party.
 
-- Live crime map on OpenStreetMap, with three base styles
-- Press and hold anywhere on the map to pin an incident on that exact spot
-- Incident types, time, and an optional note
-- Your location with a live accuracy circle
-- Search Gaborone places, or anywhere in Botswana
-- Insights: counts by type, share after dark
-- Thusa! emergency flow with Police, Ambulance and Security
-- GBV support: helplines, PIN-sealed private records kept on the device, and an option to show the section as "Notes"
-- Trusted contacts and an alert radius
-- Plans: Motse, Tsela, Sireletsa
+## Run it
 
-## Not connected yet
+```
+npm install
+npx wrangler d1 execute geobots --local --file worker/schema.sql
+npm run api      # API on 8787
+npm run dev      # app on 5173
+npm test         # API tests, needs the API running
+```
 
-These are built as screens and clearly say so in the app:
+## Deploy
 
-- Email sign in codes
-- Payments (card, Orange Money, MyZaka, Smega, bank transfer)
-- Thusa! does not dispatch anyone. It shows 999, 997 and 998
-- Reports save to the browser on one device, not to a shared database
+- App: push to `main`, Vercel does the rest. To undo a release, use Instant Rollback in Vercel.
+- API: `npx wrangler deploy`. To undo, `npx wrangler rollback`.
+- Database: `npx wrangler d1 execute geobots --remote --file worker/schema.sql`. D1 Time Travel can restore an earlier point.
+- Backup copy: `npx wrangler d1 export geobots --remote --output backup.sql`. Keep it somewhere private, not in this repo.
 
-## Before launch
+## Switch on email codes
 
-- Confirm the GBV helpline numbers with the Botswana Police Service and BGBVC
-- Replace the example incidents with real data
-- Move reports and accounts to a server, with access rules so a user can only reach their own data
-- Keep every secret and key in server-side environment variables
+1. Verify a sending domain in Resend.
+2. Set `MAIL_FROM` in `wrangler.jsonc`, for example `GeoBots <codes@your-domain>`.
+3. `npx wrangler secret put RESEND_API_KEY`, then `npx wrangler deploy`.
 
-## Hosting notes
+The email form appears in the app by itself once both are set.
 
-Sealed GBV records use the Web Crypto API, which needs HTTPS. They will not save from a file opened directly off disk.
+## Good to know
 
-## Files
-
-- `index.html` is the deployed site. It loads the map library and the font from a CDN and the photos as separate files, so it is small and fast on phone data.
-- `standalone.html` is the same app with the library, font and photos built in. One file, works offline and off a USB stick, but much heavier.
+- Thusa! shares a live location with people the user picks. It does not contact police or any responder, and says so.
+- Payments are requests only. Prices live in the Worker. An admin marks a request as paid.
+- A report is hidden after three flags if flags outnumber confirmations, then waits on the review desk.
+- GBV records are encrypted on the phone with the user's PIN and never reach the server.
+- Passkeys belong to one web address. Choose the final domain before inviting many people, because moving means making new passkeys.

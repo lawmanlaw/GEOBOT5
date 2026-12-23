@@ -1,3 +1,7 @@
 node_modules/
-.DS_Store
+dist/
+.wrangler/
 .vercel
+.env*
+.dev.vars
+.DS_Store
